@@ -67,6 +67,27 @@ public final class Docker: @unchecked Sendable {
         }
     }
 
+    /// Space that images without containers and the build cache take. The version of the interface is fixed: later ones answer differently.
+    func diskUse() -> (images: Int64, cache: Int64)? {
+        guard let socket, let r = try? UnixHTTP.request("GET", "/v1.44/system/df", socket: socket, timeout: 60), r.status == 200 else { return nil }
+        return Self.parseDiskUse(r.body)
+    }
+
+    static func parseDiskUse(_ data: Data) -> (images: Int64, cache: Int64)? {
+        guard let s = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        func number(_ d: [String: Any], _ key: String) -> Int64 { (d[key] as? NSNumber)?.int64Value ?? 0 }
+        let images = (s["Images"] as? [[String: Any]] ?? []).filter { number($0, "Containers") == 0 }.reduce(Int64(0)) { $0 + max(0, number($1, "Size") - max(0, number($1, "SharedSize"))) }
+        let cache = (s["BuildCache"] as? [[String: Any]] ?? []).filter { $0["InUse"] as? Bool != true && $0["Shared"] as? Bool != true }.reduce(Int64(0)) { $0 + number($1, "Size") }
+        return (images, cache)
+    }
+
+    /// Volumes and containers are never touched.
+    func prune(images: Bool) -> Bool {
+        let path = images ? "/v1.44/images/prune?filters=%7B%22dangling%22%3A%5B%22false%22%5D%7D" : "/v1.44/build/prune?all=true"
+        guard let socket, let r = try? UnixHTTP.request("POST", path, socket: socket, timeout: 600) else { return false }
+        return r.status == 200
+    }
+
     static func parseList(_ data: Data) -> [Container] {
         guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
         return list.compactMap { c in

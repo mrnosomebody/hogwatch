@@ -58,7 +58,7 @@ public enum Advisor {
             var why = "В среднем \(cores(h.cpu)) из \(max(1, s.cores.count))."
             if Docker.isEngine(row.main), let insideEngine { why += " Внутри больше всех берёт контейнер \(insideEngine)." }
             else if let text = known[h.name] { why += " " + text }
-            else if !mine { why += " Это часть системы, закрывать не стоит." }
+            else if !mine { why += " Это часть macOS (\(Explain.about(row))), закрывать не стоит." }
             else if row.main.stopped { why += " Сейчас на паузе." }
             else if row.main.tamed { why += " Уже на экономных ядрах, другим почти не мешает." }
             list.append(Finding(id: id, kind: .hog, title: "\(h.name) грузит процессор уже \(Format.duration(h.minutes * 60))", detail: why, rows: mine ? [row] : []))

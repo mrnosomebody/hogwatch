@@ -13,14 +13,17 @@ struct RootView: View {
             case .processes: ProcessesView(store: store)
             case .history: HistoryView(store: store)
             case .system: SystemView(store: store)
+            case .disk: DiskView(store: store)
             case .ports: PortsView(store: store)
             case .free: FreeView(store: store)
             case .settings: SettingsView(store: store)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ink(look.onWindow)
         .tint(look.custom ? look.accent.ui : nil)
         .environment(\.look, look)
+        .font(.ui(12.5))
         .background { WindowBackground().environment(\.look, look).ignoresSafeArea() }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 900, minHeight: 560)
@@ -46,7 +49,7 @@ struct Header: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Segments(label: "Раздел", options: [(Tab.now, "Сейчас"), (.processes, "Процессы"), (.history, "История"), (.system, "Система"), (.ports, "Порты"), (.free, "Освободить"), (.settings, "Настройки")],
+            Segments(label: "Раздел", options: [(Tab.now, "Сейчас"), (.processes, "Процессы"), (.history, "История"), (.system, "Система"), (.disk, "Диск"), (.ports, "Порты"), (.free, "Освободить"), (.settings, "Настройки")],
                      value: Binding(get: { store.tab }, set: { store.tab = $0 }), large: true)
             Spacer()
             Menu {
@@ -127,7 +130,7 @@ struct ProcessesView: View {
                         .background(look.custom ? look.panel.ui : .clear)
                 }
             }
-            .overlay(alignment: .top) { look.line.ui.frame(height: look.id == .orbit ? 3 : 1) }
+            .overlay(alignment: .top) { look.line.ui.frame(height: 1) }
             .overlay(alignment: .bottom) { look.line.ui.frame(height: 1) }
         }
     }
@@ -158,10 +161,12 @@ struct Inspector: View {
                 HStack(spacing: 10) {
                     Image(nsImage: Icons.icon(p)).resizable().scaledToFit().frame(width: 36, height: 36)
                     VStack(alignment: .leading) {
-                        Text(row.name).font(.headline).lineLimit(2)
-                        Text(row.procs.count > 1 ? "процессов: \(String(row.procs.count))" : "PID \(String(p.pid))").font(.caption).dim()
+                        Text(row.name).font(.ui(13.5, .semibold)).lineLimit(2)
+                        Text(row.procs.count > 1 ? "процессов: \(String(row.procs.count))" : "PID \(String(p.pid))").font(.ui(10.5)).dim()
                     }
                 }
+                Text(store.sentence(row))
+                    .font(.ui(12)).fixedSize(horizontal: false, vertical: true)
                 if Docker.isEngine(p) { containers }
                 chart("Процессор", Format.percent(row.cpu), history.cpu, .cpu)
                 chart("Память", Format.bytes(Double(row.memory)), history.memory, .memory)
@@ -173,7 +178,7 @@ struct Inspector: View {
                     if p.startUs > 0 { line("Работает", Format.duration(max(0, Date().timeIntervalSince1970 - Double(p.startUs) / 1e6))) }
                     if !ports.isEmpty { line("Порты", Array(Set(ports.map(\.port))).sorted().map(String.init).joined(separator: ", ")) }
                 }
-                .font(.callout)
+                .font(.ui(12))
                 if Killer.canFreeze(p) {
                     HStack {
                         if p.stopped { ActionButton(title: "Продолжить", small: true) { store.resume([row]) } }
@@ -184,14 +189,14 @@ struct Inspector: View {
                 }
                 if !p.path.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Файл").font(.caption).dim()
+                        Text("Файл").font(.ui(10.5)).dim()
                         Text(p.path).font(.caption.monospaced()).textSelection(.enabled).lineLimit(5)
                         ActionButton(title: "Показать в Finder", small: true) { store.reveal([row]) }
                     }
                 }
                 if p.limited {
                     Text("Процесс не ваш, поэтому память приблизительная, а диск и энергию macOS не показывает.")
-                        .font(.caption).dim()
+                        .font(.ui(10.5)).dim()
                 }
                 if row.procs.count > 1 { members }
             }
@@ -204,7 +209,7 @@ struct Inspector: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Контейнеры").font(look.font(12, .bold))
             if let list = store.containers {
-                if list.isEmpty { Text("Ни один контейнер не запущен").font(.caption).dim() }
+                if list.isEmpty { Text("Ни один контейнер не запущен").font(.ui(10.5)).dim() }
                 ForEach(list) { c in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
@@ -213,7 +218,7 @@ struct Inspector: View {
                             Text(Format.percent(c.cpu)).font(look.font(12, .semibold)).monospacedDigit()
                         }
                         HStack(spacing: 6) {
-                            Text((c.paused ? "на паузе, " : "") + Format.bytes(Double(c.memory))).font(.caption).dim().monospacedDigit()
+                            Text((c.paused ? "на паузе, " : "") + Format.bytes(Double(c.memory))).font(.ui(10.5)).dim().monospacedDigit()
                             Spacer()
                             if store.busyContainers.contains(c.id) { ProgressView().controlSize(.small) }
                             else {
@@ -231,10 +236,10 @@ struct Inspector: View {
                     Spacer()
                     Text(Format.percent(rest)).monospacedDigit()
                 }
-                .font(.caption)
+                .font(.ui(10.5))
                 .help("Файлы, сеть и Linux внутри. Если здесь много, а контейнеры спокойны, перезапустите \(row.name).")
             } else {
-                Text("Смотрю, что внутри. Если список не появится, движок Docker не отвечает.").font(.caption).dim()
+                Text("Смотрю, что внутри. Если список не появится, движок Docker не отвечает.").font(.ui(10.5)).dim()
             }
         }
     }
@@ -242,17 +247,17 @@ struct Inspector: View {
     private var members: some View {
         let list = row.procs.sorted { ($0.memory, $0.pid) > ($1.memory, $1.pid) }
         return VStack(alignment: .leading, spacing: 4) {
-            Text("Процессы внутри").font(.caption).dim()
+            Text("Процессы внутри").font(.ui(10.5)).dim()
             ForEach(list) { p in
                 HStack(spacing: 6) {
                     VStack(alignment: .leading) {
-                        Text(p.name).font(.caption).lineLimit(1)
-                        Text("\(String(p.pid)), \(Format.percent(p.cpu)), \(Format.bytes(Double(p.memory)))").font(.caption2).dim().monospacedDigit()
+                        Text(p.name).font(.ui(10.5)).lineLimit(1)
+                        Text("\(String(p.pid)), \(Format.percent(p.cpu)), \(Format.bytes(Double(p.memory)))").font(.ui(10)).dim().monospacedDigit()
                     }
                     Spacer()
                     KillButton(name: p.name) { store.stop(p, force: true) }
                 }
-                .help(p.path)
+                .help(Explain.about(p) + "\n" + p.path)
             }
         }
     }
@@ -260,9 +265,9 @@ struct Inspector: View {
     private func chart(_ title: String, _ value: String, _ values: [Float], _ metric: Metric) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(title).font(.caption).dim()
+                Text(title).font(.ui(10.5)).dim()
                 Spacer()
-                Text(value).font(.callout.weight(.medium)).monospacedDigit()
+                Text(value).font(.ui(12, .medium)).monospacedDigit()
             }
             Chart(values: values.map(Double.init), color: look.bar(metric).ui).frame(height: 33)
         }
@@ -280,7 +285,7 @@ struct KillButton: View {
     let name: String
     let action: () -> Void
     var body: some View {
-        Button(action: action) { Image(systemName: "xmark.circle.fill").dim().imageScale(.large) }
+        Button(action: action) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).dim().frame(width: 20, height: 20).contentShape(.rect) }
             .buttonStyle(.plain)
             .help("Убить «\(name)»")
             .accessibilityLabel("Убить \(name)")
@@ -292,7 +297,7 @@ struct Panel<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.headline)
+            Text(title).font(.ui(13.5, .semibold))
             content
         }
         .padding(14)
@@ -320,7 +325,7 @@ struct SystemView: View {
                                     }
                                 }
                                 .frame(height: 80)
-                                Text("\(Int(v))%").font(.caption2).dim().monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                                Text("\(Int(v))%").font(.ui(10)).dim().monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
                             }
                             .frame(maxWidth: 48)
                             .accessibilityElement(children: .ignore)
@@ -329,7 +334,7 @@ struct SystemView: View {
                     }
                     if s.load.count == 3 {
                         Text("Очередь задач за 1, 5 и 15 минут: " + s.load.map { String(format: "%.2f", $0).replacingOccurrences(of: ".", with: ",") }.joined(separator: " / "))
-                            .font(.callout).dim().monospacedDigit()
+                            .font(.ui(12)).dim().monospacedDigit()
                     }
                 }
                 HStack(alignment: .top, spacing: 12) {
@@ -355,9 +360,9 @@ struct SystemView: View {
                                 Text("сейчас \(Format.watts(now))").dim().frame(width: 110, alignment: .trailing)
                                 Text(e.wh < 1 ? "\(Int((e.wh * 1000).rounded())) мВт·ч" : Format.watts(e.wh) + "·ч").frame(width: 90, alignment: .trailing)
                             }
-                            .font(.callout).monospacedDigit()
+                            .font(.ui(12)).monospacedDigit()
                         }
-                        Text("Считается энергия процессора, без экрана и GPU.").font(.caption).dim()
+                        Text("Считается энергия процессора, без экрана и GPU.").font(.ui(10.5)).dim()
                     }
                 }
                 HStack(alignment: .top, spacing: 12) {
@@ -386,8 +391,7 @@ struct SystemView: View {
         }
     }
 
-    /// On yellow panels the yellow accent would vanish, so the ink is used there.
-    private func tone(_ m: Metric) -> Color { look.id == .cargo ? look.line.ui : look.bar(m).ui }
+    private func tone(_ m: Metric) -> Color { look.bar(m).ui }
 
     @ViewBuilder private func memory(_ m: MemoryInfo) -> some View {
         let shades: [Color] = look.custom
@@ -432,7 +436,7 @@ struct SystemView: View {
             Spacer()
             Text(value).monospacedDigit().lineLimit(1)
         }
-        .font(.callout)
+        .font(.ui(12))
         .accessibilityElement(children: .combine)
     }
 }
@@ -448,7 +452,7 @@ struct PortsView: View {
             HStack {
                 SearchField(prompt: "Порт или имя", text: $search).frame(maxWidth: 220)
                 Spacer()
-                Text("Только ваши процессы: чужие macOS не показывает").font(.caption).dim()
+                Text("Только ваши процессы: чужие macOS не показывает").font(.ui(10.5)).dim()
             }
             .padding(.horizontal, 14).padding(.bottom, 12)
             if list.isEmpty {
@@ -471,7 +475,7 @@ struct PortsView: View {
             if let proc = store.proc(p.pid) { Image(nsImage: Icons.icon(proc)).resizable().scaledToFit().frame(width: 20, height: 20) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(name(p)).lineLimit(1)
-                Text("PID \(String(p.pid)), \(p.address == "*" ? "открыт для сети" : p.address)").font(.caption).dim()
+                Text("PID \(String(p.pid)), \(p.address == "*" ? "открыт для сети" : p.address)").font(.ui(10.5)).dim()
             }
             Spacer()
             if let proc = store.proc(p.pid) {

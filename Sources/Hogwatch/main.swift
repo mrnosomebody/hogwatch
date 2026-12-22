@@ -45,7 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             w.isReleasedWhenClosed = false
             w.contentMinSize = NSSize(width: 940, height: 580)
             w.delegate = self
-            w.contentView = NSHostingView(rootView: RootView(store: store))
+            let host = NSHostingView(rootView: RootView(store: store))
+            // The window has its own size: by default the contents of a section would stretch and shrink it.
+            host.sizingOptions = []
+            w.contentView = host
             w.center()
             w.setFrameAutosaveName("main")
             window = w
@@ -107,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         sub("Hogwatch", [
             item("О программе Hogwatch", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
             item("Настройки…", #selector(openSettings), ",", target: self), .separator(),
-            item("Скрыть Hogwatch", #selector(NSApplication.hide(_:)), "h"), item("Завершить Hogwatch", #selector(NSApplication.terminate(_:)), "q"),
+            item("Скрыть Hogwatch", #selector(NSApplication.hide(_:)), "h"), item("Убрать в строку меню", #selector(leave), "q", target: self), item("Выйти совсем", #selector(NSApplication.terminate(_:)), "q", [.command, .option]),
         ])
         sub("Правка", [
             item("Вырезать", #selector(NSText.cut(_:)), "x"), item("Скопировать", #selector(NSText.copy(_:)), "c"),
@@ -126,6 +129,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
 
     @objc private func openSettings() {
         openWindow(.settings)
+    }
+    /// ⌘Q is pressed out of habit, and the watching and the language key would stop with it.
+    @objc private func leave() {
+        if store.menuBar { window?.performClose(nil) } else { NSApp.terminate(nil) }
     }
     @objc private func endSelected() { store.stop(store.selectedRows, force: false) }
     @objc private func killSelected() { store.stop(store.selectedRows, force: true) }

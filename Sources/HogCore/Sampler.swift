@@ -1,4 +1,5 @@
 import CSys
+import CoreServices
 import Darwin
 import Foundation
 
@@ -146,11 +147,17 @@ public final class Sampler: @unchecked Sendable {
         return cs_path(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
     }
 
+    /// Everything inside a simulated phone is shown as this program, open or not.
+    private static let simulatorApp: String = {
+        let found = LSCopyApplicationURLsForBundleIdentifier("com.apple.iphonesimulator" as CFString, nil)?.takeRetainedValue() as? [URL]
+        return found?.first?.path ?? "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app"
+    }()
+
     private func identify(_ raw: cs_proc) -> Identity {
         var copy = raw.comm
         let comm = withUnsafePointer(to: &copy) { $0.withMemoryRebound(to: CChar.self, capacity: 17) { String(cString: $0) } }
         let path = Self.path(raw.pid)
-        var app = Grouping.appPath(of: path)
+        var app = Grouping.isSimulated(path) ? Self.simulatorApp : Grouping.appPath(of: path)
         if app == nil, path.contains(".xpc/") {
             // Web pages of Safari and the like run as system services on behalf of an app.
             let owner = cs_responsible(raw.pid)

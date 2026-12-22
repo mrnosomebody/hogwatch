@@ -10,8 +10,15 @@ public enum Grouping {
         return String(path[..<end.lowerBound]) + ".app"
     }
 
+    public static let simulator = "Симулятор iOS"
+
+    /// A running iPhone is hundreds of processes with the names of macOS services; together they are one thing.
+    public static func isSimulated(_ path: String) -> Bool {
+        path.contains(".simruntime/") || path.contains("/CoreSimulator/Devices/") || path.hasSuffix("/launchd_sim")
+    }
+
     public static func appName(_ appPath: String) -> String {
-        String((appPath as NSString).lastPathComponent.dropLast(4))
+        appPath.hasSuffix("/Applications/Simulator.app") ? simulator : String((appPath as NSString).lastPathComponent.dropLast(4))
     }
 
     private static let interpreters: Set<String> = ["node", "bun", "deno", "ruby", "java", "perl", "php", "bash", "sh", "zsh"]

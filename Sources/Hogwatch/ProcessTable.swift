@@ -12,7 +12,7 @@ struct ProcessTable: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let table = KillTable()
         table.style = .inset
-        table.rowHeight = 26
+        table.rowHeight = 38
         table.allowsColumnReordering = false
         table.intercellSpacing = NSSize(width: 6, height: 0)
         table.allowsMultipleSelection = true
@@ -22,7 +22,7 @@ struct ProcessTable: NSViewRepresentable {
             column.title = metric.title
             column.headerToolTip = metric.hint
             let (width, least): (CGFloat, CGFloat) = switch metric {
-            case .name: (230, 170)
+            case .name: (270, 200)
             case .cpu, .memory: (96, 84)
             case .disk, .network: (96, 80)
             case .user: (100, 60)
@@ -97,7 +97,7 @@ struct ProcessTable: NSViewRepresentable {
             for column in table.tableColumns {
                 let metric = Metric(rawValue: column.identifier.rawValue)!
                 let cell = look.custom ? HeaderCell(textCell: metric.title) : NSTableHeaderCell(textCell: metric.title)
-                (cell as? HeaderCell)?.look = look
+                (cell as? HeaderCell)?.lookID = look.id
                 cell.alignment = metric == .name || metric == .user ? .left : .right
                 column.headerCell = cell
             }
@@ -117,7 +117,7 @@ struct ProcessTable: NSViewRepresentable {
             let r = rows[row]
             if metric == .name {
                 let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? NameCell ?? NameCell(column.identifier)
-                cell.show(r, look, note: Docker.isEngine(r.main) ? store.culprit : nil)
+                cell.show(r, look, about: store.about(r), note: Docker.isEngine(r.main) ? store.culprit : nil)
                 return cell
             }
             let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? ValueCell ?? ValueCell(column.identifier)
@@ -192,23 +192,33 @@ final class NameCell: NSTableCellView {
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private let badge = NSTextField(labelWithString: "")
+    private let about = NSTextField(labelWithString: "")
 
     init(_ id: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         identifier = id
         textField = label
         label.lineBreakMode = .byTruncatingTail
-        label.font = .systemFont(ofSize: 13)
+        label.font = .ui(12.5, .medium)
+        about.font = .ui(10.5)
+        about.lineBreakMode = .byTruncatingTail
+        about.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        badge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        badge.font = .ui(10.5)
         badge.textColor = .secondaryLabelColor
         icon.contentTintColor = .secondaryLabelColor
-        let stack = NSStackView(views: [icon, label, badge])
-        stack.spacing = 6
+        let top = NSStackView(views: [label, badge])
+        top.spacing = 6
+        let lines = NSStackView(views: [top, about])
+        lines.orientation = .vertical
+        lines.alignment = .leading
+        lines.spacing = 1
+        let stack = NSStackView(views: [icon, lines])
+        stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 18), icon.heightAnchor.constraint(equalToConstant: 18),
+            icon.widthAnchor.constraint(equalToConstant: 22), icon.heightAnchor.constraint(equalToConstant: 22),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -228,11 +238,13 @@ final class NameCell: NSTableCellView {
         guard look.custom else {
             label.textColor = .labelColor
             badge.textColor = .secondaryLabelColor
+            about.textColor = .secondaryLabelColor
             icon.contentTintColor = .secondaryLabelColor
             return
         }
         let on = backgroundStyle == .emphasized
         label.textColor = on ? look.onSelection : look.onTable.main
+        about.textColor = on ? look.onSelection : look.onTable.dim
         badge.textColor = on ? look.onSelection : look.onTable.dim
         icon.contentTintColor = on ? look.onSelection : look.onTable.dim
     }
@@ -246,13 +258,13 @@ final class NameCell: NSTableCellView {
         return g
     }
 
-    func show(_ r: Row, _ look: Look, note: String?) {
+    func show(_ r: Row, _ look: Look, about what: String, note: String?) {
         self.look = look
-        label.font = look.mono ? look.tableFont(12.5) : .systemFont(ofSize: 13, weight: look.id == .orbit || look.id == .cargo ? .medium : .regular)
         icon.image = Icons.icon(r.main)
         plain = r.main.appPath == nil
         paint()
         label.stringValue = r.name
+        about.stringValue = what
         toolTip = r.main.path.isEmpty ? r.name : r.main.path
         badge.stringValue = note ?? (r.main.stopped ? "на паузе" : r.main.tamed && Killer.canFreeze(r.main) ? "усмирён" : (r.procs.count > 1 ? "\(r.procs.count)" : ""))
         badge.isHidden = badge.stringValue.isEmpty
@@ -291,7 +303,7 @@ final class ValueCell: NSTableCellView {
         if share > 0.01, !leading {
             let w = max(3, (bounds.width - 2) * min(1, share))
             (strong ? look.onSelection.withAlphaComponent(0.2) : color.withAlphaComponent(look.dark == true ? 0.32 : 0.22)).setFill()
-            NSBezierPath(roundedRect: NSRect(x: bounds.width - w, y: 3, width: w, height: bounds.height - 6), xRadius: min(4, look.corner), yRadius: min(4, look.corner)).fill()
+            NSBezierPath(roundedRect: NSRect(x: bounds.width - w, y: 7, width: w, height: bounds.height - 14), xRadius: min(4, look.corner), yRadius: min(4, look.corner)).fill()
         }
         let dim = text == "–" || text == "0"
         let ink: NSColor = strong ? look.onSelection : (dim ? look.onTable.faint : look.onTable.main)
@@ -333,16 +345,18 @@ final class LookRow: NSTableRowView {
 }
 
 final class HeaderCell: NSTableHeaderCell {
-    var look = Look.named(.system)
+    /// Only plain values here: AppKit copies cells byte by byte, and a copy would release colours it never retained.
+    var lookID = LookID.system
+    /// One sign, so short a string holds no memory of its own either.
     var arrow = ""
 
     override func draw(withFrame frame: NSRect, in view: NSView) {
         let style = NSMutableParagraphStyle()
         style.alignment = alignment
         style.lineBreakMode = .byTruncatingTail
-        let on = !arrow.isEmpty
+        let on = !arrow.isEmpty, look = Look.named(lookID)
         let text = NSAttributedString(string: on ? "\(stringValue) \(arrow)" : stringValue, attributes: [
-            .font: look.mono ? look.tableFont(11, on ? .bold : .regular) : NSFont.systemFont(ofSize: 11, weight: on ? .bold : .medium),
+            .font: NSFont.ui(11, on ? .bold : .medium),
             .foregroundColor: on ? look.onTable.main : look.onTable.dim, .paragraphStyle: style,
         ])
         let h = text.size().height

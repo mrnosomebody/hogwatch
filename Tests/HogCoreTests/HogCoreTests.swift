@@ -583,3 +583,184 @@ final class AdvisorTests: XCTestCase {
         XCTAssertEqual(Advisor.findings(groups: groups, system: s, streaks: busy, scan: scan, ignored: ["hog:Chrome", "awake:Chrome"], now: now).count, 3)
     }
 }
+
+final class ExplainTests: XCTestCase {
+    private func row(_ name: String, _ path: String) -> Row {
+        var p = ProcInfo(pid: 7)
+        p.name = name
+        p.path = path
+        p.appPath = Grouping.appPath(of: path)
+        return Row(id: name, name: name, main: p, procs: [p], isGroup: p.appPath != nil)
+    }
+
+    func testPlainWords() {
+        XCTAssertEqual(Explain.about("mds_stores"), "поиск Spotlight, записывает файлы в базу")
+        XCTAssertEqual(Explain.about("node: vite"), "сервер разработки сайта")
+        XCTAssertEqual(Explain.about("python3.12: train.py"), "программа на Python")
+        XCTAssertEqual(Explain.about("Firefox GPU Helper"), "рисует окна программы")
+        XCTAssertNil(Explain.about("qwertyd"))
+        XCTAssertEqual(Explain.about(row("qwertyd", "/usr/libexec/qwertyd")), "служба macOS")
+        XCTAssertEqual(Explain.about(row("thing", "/opt/homebrew/bin/thing")), "установлено через Homebrew или вручную")
+    }
+
+    /// How many of the real processes here get more than a general answer.
+    func testKnowsRealProcesses() {
+        let rows = Grouping.rows(Sampler().sample(full: false).procs, grouped: true)
+        let unknown = rows.filter { Explain.about($0.name) == nil }
+        print("LIVE explained \(rows.count - unknown.count) of \(rows.count); unknown: \(Set(unknown.map(\.name)).sorted().joined(separator: ", "))")
+        XCTAssertTrue(rows.allSatisfy { !Explain.about($0).isEmpty })
+    }
+
+    func testSimulatorIsOneThing() {
+        XCTAssertTrue(Grouping.isSimulated("/Library/Developer/CoreSimulator/Volumes/iOS_1/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/usr/libexec/diagnosticd"))
+        XCTAssertTrue(Grouping.isSimulated("/Users/me/Library/Developer/CoreSimulator/Devices/0F/data/Containers/Bundle/Application/1/My.app/My"))
+        XCTAssertFalse(Grouping.isSimulated("/usr/libexec/diagnosticd"))
+        XCTAssertEqual(Grouping.appName("/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app"), Grouping.simulator)
+    }
+
+    func testShortRate() {
+        XCTAssertEqual(Format.shortRate(0), "0 КБ/с")
+        XCTAssertEqual(Format.shortRate(1.5 * 1024 * 1024), "1,5 МБ/с")
+        XCTAssertEqual(Format.shortRate(250 * 1024 * 1024), "250 МБ/с")
+        XCTAssertEqual(Format.bytes(36 * 1024 * 1024 * 1024, whole: true), "36 ГБ")
+    }
+
+    func testLightMeter() {
+        let m = LightMeter()
+        _ = m.network()
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertGreaterThanOrEqual(m.network().down, 0)
+        XCTAssertGreaterThan(m.memory(), 1)
+    }
+}
+
+final class StorageTests: XCTestCase {
+    private var home = ""
+
+    override func setUpWithError() throws {
+        home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("hog-home-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(atPath: home) }
+
+    private func make(_ path: String, megabytes: Int = 0) throws {
+        let full = home + "/" + path
+        try FileManager.default.createDirectory(atPath: (full as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: max(1, megabytes << 20)).write(to: URL(fileURLWithPath: full))
+    }
+
+    func testFindsOnlyWhatComesBack() throws {
+        try make("code/shop/package.json")
+        try make("code/shop/node_modules/a/big", megabytes: 60)
+        try make("code/live/package.json")
+        try make("code/live/node_modules/a/big", megabytes: 60)
+        try make("code/tiny/package.json")
+        try make("code/tiny/node_modules/a", megabytes: 1)
+        // No package.json: nothing proves that it can be made again.
+        try make("photos/node_modules/big", megabytes: 60)
+        try make("photos/target/big", megabytes: 60)
+        try FileManager.default.createSymbolicLink(atPath: home + "/link", withDestinationPath: home + "/code")
+        let s = Storage.projects(home: home, folders: [home + "/code/live/src"])
+        XCTAssertEqual(Set(s.items.map(\.title)), ["shop: node_modules", "live: node_modules"])
+        XCTAssertNil(s.items.first { $0.title.hasPrefix("shop") }?.busy)
+        XCTAssertNotNil(s.items.first { $0.title.hasPrefix("live") }?.busy)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(s.items.first).bytes, 60 << 20)
+    }
+
+    func testRemovesOnlyWhatItMay() throws {
+        try make("code/shop/package.json")
+        try make("code/shop/node_modules/a")
+        try make("code/shop/src/a")
+        try make("photos/node_modules/a")
+        try make("Library/Developer/Xcode/DerivedData/Shop-abc/a")
+        try make(".npm/_cacache/a")
+        try FileManager.default.createDirectory(atPath: home + "/x", withIntermediateDirectories: true)
+        try make("x/package.json")
+        try FileManager.default.createSymbolicLink(atPath: home + "/x/node_modules", withDestinationPath: home + "/photos")
+        for p in ["code/shop/node_modules", "Library/Developer/Xcode/DerivedData/Shop-abc", ".npm/_cacache"] { XCTAssertTrue(Storage.mayRemove(home + "/" + p, home: home), p) }
+        for p in ["code/shop/src", "code/shop", "photos/node_modules", "photos", "x/node_modules", ".npm", "Library/Developer/Xcode/DerivedData", "Library", "code/shop/node_modules/../src", "missing/node_modules"] {
+            XCTAssertFalse(Storage.mayRemove(home + "/" + p, home: home), p)
+        }
+        XCTAssertFalse(Storage.mayRemove("/usr/local", home: home))
+        let junk = Junk(kind: .folder, id: home + "/code/shop/node_modules", title: "", detail: "", bytes: 1)
+        XCTAssertNil(Storage.remove(junk, toTrash: false, engine: nil, home: home))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: junk.id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home + "/code/shop/src/a"))
+        XCTAssertNotNil(Storage.remove(junk, toTrash: false, engine: nil, home: home), "already gone")
+    }
+
+    func testCaches() throws {
+        try make("Library/Developer/Xcode/DerivedData/My-Shop-abcdef/a", megabytes: 60)
+        try make(".npm/_cacache/a", megabytes: 70)
+        let s = Storage.caches(home: home)
+        XCTAssertEqual(s.items.map(\.title), ["npm", "Сборки Xcode: My-Shop"])
+    }
+
+    func testSimulators() {
+        let now = ISO8601DateFormatter().date(from: "2026-12-22T00:00:00Z")!
+        func device(_ n: Int, _ rest: String) -> String { "{\"udid\":\"0F1E2D3C-0000-4000-8000-00000000000\(n)\",\"name\":\"d\(n)\",\"dataPathSize\":900000000,\(rest)}" }
+        let json = "{\"devices\":{\"r\":[" + [
+            device(1, "\"state\":\"Shutdown\",\"isAvailable\":true,\"lastBootedAt\":\"2026-12-20T00:00:00Z\""),
+            device(2, "\"state\":\"Shutdown\",\"isAvailable\":true,\"lastBootedAt\":\"2026-08-20T00:00:00Z\""),
+            device(3, "\"state\":\"Shutdown\",\"isAvailable\":false,\"lastBootedAt\":\"2026-12-20T00:00:00Z\""),
+            device(4, "\"state\":\"Booted\",\"isAvailable\":true"),
+        ].joined(separator: ",") + "]}}"
+        XCTAssertEqual(Set(Storage.parseDevices(Data(json.utf8), now: now).map(\.title)), ["d2", "d3"])
+        let runtime = "{\"0F1E2D3C-0000-4000-8000-000000000001\":{\"deletable\":true,\"sizeBytes\":8000000000,\"version\":\"26.1\",\"runtimeIdentifier\":\"com.apple.CoreSimulator.SimRuntime.iOS-26-1\"}}"
+        let id = "com.apple.CoreSimulator.SimRuntime.iOS-26-1"
+        XCTAssertEqual(Storage.parseRuntimes(Data(runtime.utf8), booted: []).first?.title, "iOS 26.1")
+        XCTAssertNil(Storage.parseRuntimes(Data(runtime.utf8), booted: []).first?.busy)
+        XCTAssertNotNil(Storage.parseRuntimes(Data(runtime.utf8), booted: [id]).first?.busy)
+        XCTAssertNotNil(Storage.parseRuntimes(Data(runtime.utf8), booted: nil).first?.busy)
+        XCTAssertEqual(Storage.booted(Data(json.utf8)), ["r"])
+    }
+
+    func testDockerSpace() throws {
+        let json = "{\"Images\":[{\"Containers\":0,\"Size\":1000,\"SharedSize\":300},{\"Containers\":2,\"Size\":5000,\"SharedSize\":0}],\"BuildCache\":[{\"Size\":50,\"InUse\":false,\"Shared\":false},{\"Size\":70,\"InUse\":true}]}"
+        let u = try XCTUnwrap(Docker.parseDiskUse(Data(json.utf8)))
+        XCTAssertEqual(u.images, 700)
+        XCTAssertEqual(u.cache, 50)
+    }
+
+    func testRealSimctlAnswers() {
+        let s = Storage.simulators()
+        print("LIVE simulators: \(s.items.count), \(Format.bytes(Double(s.bytes), base: 1000)), first: \(s.items.first?.title ?? "none")")
+        XCTAssertFalse(Simctl.run(["runtime", "list", "-j"]).out.isEmpty)
+    }
+}
+
+final class NetLogTests: XCTestCase {
+    func testDay() {
+        let log = NetLog(), end = Date(timeIntervalSince1970: 1_800_000_000), steps = 86400 * 2 / 3
+        for n in 0..<steps {
+            // One short burst twenty hours ago and one ten minutes ago.
+            let ago = Double(steps - 1 - n) * 3, burst = ago == 72000 ? 5000.0 : (ago == 600 ? 700 : 1)
+            log.add(down: burst, up: 2, seconds: 3, at: end.addingTimeInterval(-ago))
+        }
+        for span in NetLog.Span.allCases {
+            let p = log.points(span, now: end)
+            XCTAssertLessThanOrEqual(p.count, 121)
+            XCTAssertGreaterThan(p.count, 15)
+            XCTAssertGreaterThanOrEqual(p[0].at, end.addingTimeInterval(-Double(span.rawValue)))
+            XCTAssertEqual(p.map(\.at), p.map(\.at).sorted())
+        }
+        XCTAssertEqual(log.points(.day, now: end).map(\.down).max(), 5000)
+        XCTAssertEqual(log.points(.hour, now: end).map(\.down).max(), 700)
+        XCTAssertEqual(log.points(.five, now: end).map(\.down).max(), 1)
+        XCTAssertEqual(log.sent, Double(steps) * 6)
+        XCTAssertGreaterThan(log.points(.hour, now: end)[0].at.timeIntervalSince(end), -3600.1)
+        XCTAssertLessThan(log.points(.hour, now: end)[0].at.timeIntervalSince(end), -3500)
+    }
+
+    func testEmpty() { XCTAssertTrue(NetLog().points(.day).isEmpty) }
+
+    func testConnection() {
+        XCTAssertEqual(Connection.title("en0", "IEEE80211"), "Wi-Fi")
+        XCTAssertEqual(Connection.title("en7", "Ethernet"), "Кабель")
+        XCTAssertEqual(Connection.title("utun4", nil), "VPN")
+        let live = Connection.current()
+        print("LIVE connection: \(live?.title ?? "none"), address known: \(live?.address != nil)")
+        XCTAssertNotNil(live)
+    }
+}

@@ -1,9 +1,10 @@
 import AppKit
 import HogCore
+import ServiceManagement
 import SwiftUI
 import UserNotifications
 
-enum Tab: String, CaseIterable { case now, processes, history, system, ports, free, settings }
+enum Tab: String, CaseIterable { case now, processes, history, system, disk, ports, free, settings }
 enum Scope: String, CaseIterable { case all, mine, others }
 
 struct History {
@@ -50,6 +51,10 @@ final class Store: ObservableObject {
     /// The first look around is done, so silence means that all is well.
     @Published private(set) var lookedAround = false
     @Published private(set) var cleaning = false
+    /// Found on the disk; nil before the first look.
+    @Published private(set) var junk: [JunkSection]?
+    @Published private(set) var junkStep: String?
+    @Published var junkChosen: Set<String> = []
     @Published private(set) var sort = Metric.cpu
     @Published private(set) var descending = true
 
@@ -58,6 +63,8 @@ final class Store: ObservableObject {
     @AppStorage("scope") var scope = Scope.all { didSet { arrange() } }
     @AppStorage("look") var lookID = LookID.system { didSet { applyAppearance() } }
     @AppStorage("interval") var interval = 2.0
+    @AppStorage("menuMemory") var menuMemory = true
+    @AppStorage("menuNetwork") var menuNetwork = true
     @AppStorage("menuBar") var menuBar = true { didSet { onMenuBarChange() } }
     @AppStorage("guard") var guardOn = true { didSet { askNotifications() } }
     @AppStorage("busyMinutes") var busyMinutes = 10
@@ -65,6 +72,7 @@ final class Store: ObservableObject {
         didSet {
             if fnSwitch, !FnSwitcher.allowed { FnSwitcher.ask() }
             applyFn()
+            stayForFn()
         }
     }
     @Published var muted = Set(UserDefaults.standard.stringArray(forKey: "muted") ?? []) { didSet { UserDefaults.standard.set(Array(muted), forKey: "muted") } }
@@ -76,7 +84,14 @@ final class Store: ObservableObject {
     var keyWindow: () -> NSWindow? = { nil }
     var popoverOpen = false { didSet { wake() } }
     private(set) var isHot = false
+    /// Filled by the menu bar, which is there all the time.
+    let net = NetLog()
+    /// The panel opens where the click was: on the boar or on the speeds.
+    @Published var panelNet = false
 
+    /// The greediest program of each resource, for the cards.
+    private(set) var leaders: [Metric: Row] = [:]
+    private var abouts: [String: String] = [:]
     /// Whole-machine series for the cards, one point per update.
     private(set) var series: [Metric: [Double]] = [:]
     private(set) var histories: [String: History] = [:]
@@ -112,6 +127,7 @@ final class Store: ObservableObject {
         if let start = UserDefaults.standard.string(forKey: "sort").flatMap(Metric.init(rawValue:)) { sort = start }
         applyAppearance()
         applyFn()
+        stayForFn()
         askNotifications()
         frozen = (UserDefaults.standard.data(forKey: "frozen").flatMap { try? JSONDecoder().decode([Frozen].self, from: $0) } ?? [])
             .filter { Killer.isAlive(ProcInfo(pid: $0.pid, startUs: $0.start)) }
@@ -141,6 +157,16 @@ final class Store: ObservableObject {
         if fnSwitch { fn.start() } else { fn.stop() }
     }
 
+    /// The language key works only while Hogwatch runs, so it starts with the Mac. Done once: switched off by hand it stays off.
+    private func stayForFn() {
+        let d = UserDefaults.standard, path = Bundle.main.bundlePath
+        guard fnSwitch, !d.bool(forKey: "stayedForFn"), path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else { return }
+        do {
+            if SMAppService.mainApp.status != .enabled { try SMAppService.mainApp.register() }
+            d.set(true, forKey: "stayedForFn")
+        } catch { say("Не получилось включить запуск при входе: \(error.localizedDescription)") }
+    }
+
     private var onScreen: Bool { popoverOpen || windowVisible }
 
     private var windowVisible: Bool {
@@ -164,6 +190,7 @@ final class Store: ObservableObject {
             (Metric.cpu, s.cpu), (.memory, s.memory.usedShare * 100), (.gpu, s.gpu ?? 0),
             (.disk, s.diskRead + s.diskWrite), (.network, s.netIn + s.netOut),
         ] { series[metric] = Array(((series[metric] ?? []) + [value]).suffix(60)) }
+        for m in [Metric.cpu, .memory, .gpu, .disk, .network] { leaders[m] = groups.max { $0.value(m) < $1.value(m) }.flatMap { $0.value(m) > 0 ? $0 : nil } }
         snapshot = snap
         if let newPorts, newPorts != ports { ports = newPorts }
         regroup(record: true)
@@ -254,6 +281,80 @@ final class Store: ObservableObject {
         ask("Убрать всё из списка?", list.map(\.name).joined(separator: "\n"), button: "Убрать", run)
     }
 
+    // MARK: Disk
+
+    /// Runs only when asked: walking the folders takes a minute.
+    func lookForJunk() {
+        guard junkStep == nil else { return }
+        junkStep = "Смотрю кэши инструментов"
+        junk = junk ?? []
+        let procs = snapshot.procs
+        Task {
+            var found: [JunkSection] = []
+            @MainActor func add(_ s: JunkSection?, next: String?) {
+                if let s, !s.items.isEmpty { found.append(s) }
+                junk = found.sorted { $0.bytes > $1.bytes }
+                junkStep = next
+            }
+            add(await Task.detached(priority: .utility) { Storage.caches(running: procs) }.value, next: "Смотрю симуляторы")
+            add(await Task.detached(priority: .utility) { Storage.simulators() }.value, next: "Смотрю Docker")
+            add(await Task.detached(priority: .utility) { () -> JunkSection? in
+                procs.contains(where: Docker.isEngine) ? Storage.docker(Docker(socket: Docker.findSocket())) : nil
+            }.value, next: "Ищу библиотеки в проектах")
+            add(await Task.detached(priority: .utility) {
+                Storage.projects(folders: Set(procs.filter { $0.uid == getuid() }.map { Sampler.folder($0.pid) }))
+            }.value, next: nil)
+            junkChosen.formIntersection(found.flatMap(\.items).map(\.id))
+        }
+    }
+
+    var chosenJunk: [Junk] { (junk ?? []).flatMap(\.items).filter { junkChosen.contains($0.id) && $0.busy == nil } }
+
+    func removeJunk() {
+        let list = chosenJunk
+        guard !list.isEmpty, junkStep == nil else { return }
+        let folders = list.contains { $0.kind == .folder }, others = list.contains { $0.kind != .folder }
+        let alert = NSAlert()
+        alert.messageText = "Убрать \(Format.bytes(Double(list.reduce(0) { $0 + $1.bytes }), base: 1000))?"
+        var text = list.prefix(12).map { "• \($0.title), \(Format.bytes(Double($0.bytes), base: 1000))" }
+        if list.count > 12 { text.append("и ещё \(list.count - 12)") }
+        if folders { text.append("\nПапки из Корзины можно вернуть, но место освободится, только когда вы её очистите.") }
+        if others { text.append("\nСимуляторы и образы Docker удаляются сразу, вернуть их нельзя.") }
+        alert.informativeText = text.joined(separator: "\n")
+        if folders { alert.addButton(withTitle: others ? "Папки в Корзину, остальное удалить" : "В Корзину") }
+        alert.addButton(withTitle: folders ? "Удалить всё насовсем" : "Удалить насовсем").hasDestructiveAction = true
+        alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+        let answer: (NSApplication.ModalResponse) -> Void = { [weak self] r in
+            let last: NSApplication.ModalResponse = folders ? .alertThirdButtonReturn : .alertSecondButtonReturn
+            guard r != last, r == .alertFirstButtonReturn || r == .alertSecondButtonReturn else { return }
+            self?.remove(list, toTrash: folders && r == .alertFirstButtonReturn)
+        }
+        if let w = keyWindow(), w.isVisible { alert.beginSheetModal(for: w, completionHandler: answer) } else { answer(alert.runModal()) }
+    }
+
+    private func remove(_ list: [Junk], toTrash: Bool) {
+        junkStep = "Убираю"
+        Task {
+            let failed = await Task.detached(priority: .utility) { () -> [String: String] in
+                let engine = list.contains { $0.kind == .dockerImages || $0.kind == .dockerCache } ? Docker(socket: Docker.findSocket()) : nil
+                var failed: [String: String] = [:]
+                for j in list { if let why = Storage.remove(j, toTrash: toTrash, engine: engine) { failed[j.id] = why } }
+                return failed
+            }.value
+            let gone = Set(list.map(\.id)).subtracting(failed.keys)
+            let freed = Format.bytes(Double(list.filter { gone.contains($0.id) }.reduce(0) { $0 + $1.bytes }), base: 1000)
+            junk = junk?.map { s in
+                var s = s
+                s.items.removeAll { gone.contains($0.id) }
+                return s
+            }.filter { !$0.items.isEmpty }
+            junkChosen.subtract(gone)
+            junkStep = nil
+            if let bad = list.first(where: { failed[$0.id] != nil }) { say("«\(bad.title)» убрать не получилось: \(failed[bad.id]!)") }
+            else { say(toTrash ? "Убрано \(freed). Место освободится, когда очистите Корзину." : "Освобождено около \(freed)") }
+        }
+    }
+
     // MARK: Containers
 
     /// Only with the table on the screen and an engine running, and at its own pace: the engine must not be kept awake for nothing.
@@ -313,12 +414,16 @@ final class Store: ObservableObject {
     /// The window is gone: give back what only it needed.
     func leaveScreen() {
         series = [:]
+        leaders = [:]
+        abouts = [:]
         histories = [:]
         rows = []
         visible = []
         ports = []
         containers = nil
         docker = nil
+        junk = nil
+        junkChosen = []
         findings = []
         totals = nil
         scan = Scan()
@@ -466,6 +571,21 @@ final class Store: ObservableObject {
         arrange()
     }
 
+    /// What a program is, in plain words. Looked up once: for apps it reads a file.
+    func about(_ row: Row) -> String {
+        let key = row.main.appPath.flatMap { row.isGroup ? $0 : nil } ?? row.name + row.main.path
+        if let a = abouts[key] { return a }
+        let a = Explain.about(row)
+        abouts[key] = a
+        return a
+    }
+
+    func sentence(_ row: Row) -> String {
+        let what = about(row)
+        let first = String(what.prefix(1)).uppercased() + String(what.dropFirst())
+        return first + (Killer.canFreeze(row.main) ? "." : ". Это часть системы, закрывать не стоит.")
+    }
+
     var selectedRows: [Row] { visible.filter { selection.contains($0.id) } }
 
     func top(_ metric: Metric, _ count: Int) -> [Row] {
@@ -590,8 +710,12 @@ enum Icons {
     static func icon(_ p: ProcInfo) -> NSImage {
         let key = p.appPath ?? ""
         if let i = cache[key] { return i }
-        let image = p.appPath.map(small)
-            ?? NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)!
+        // Newer Xcode may keep the simulator elsewhere, and a blank sheet of paper says nothing.
+        // Reading an icon unpacks sizes up to 1024 points; the pool lets them go at once and not when the screen is drawn.
+        let image = autoreleasepool {
+            p.appPath.map { FileManager.default.fileExists(atPath: $0) ? small($0) : NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)! }
+                ?? NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)!
+        }
         cache[key] = image
         return image
     }
