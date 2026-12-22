@@ -1,5 +1,6 @@
 #!/bin/bash
 # Builds dist/Hogwatch.app. Needs a Mac with Xcode or its command line tools.
+# With --install also puts it into ~/Applications and opens it.
 set -euo pipefail
 cd "$(dirname "$0")"
 swift build -c release
@@ -15,3 +16,16 @@ codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 ditto -c -k --keepParent "$APP" dist/Hogwatch.zip
 echo "Built $APP"
+
+if [ "${1:-}" = "--install" ]; then
+  # Asked to quit, it first wakes the programs it has frozen.
+  if pgrep -x Hogwatch >/dev/null; then
+    osascript -e 'quit app "Hogwatch"' || true
+    for _ in $(seq 20); do pgrep -x Hogwatch >/dev/null || break; sleep 0.5; done
+  fi
+  mkdir -p ~/Applications
+  rm -rf ~/Applications/Hogwatch.app
+  ditto "$APP" ~/Applications/Hogwatch.app
+  open ~/Applications/Hogwatch.app
+  echo "Installed ~/Applications/Hogwatch.app"
+fi

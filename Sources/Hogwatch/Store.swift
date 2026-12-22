@@ -93,6 +93,7 @@ final class Store: ObservableObject {
         applyFn()
         askNotifications()
         frozen = (UserDefaults.standard.data(forKey: "frozen").flatMap { try? JSONDecoder().decode([Frozen].self, from: $0) } ?? [])
+            .filter { Killer.isAlive(ProcInfo(pid: $0.pid, startUs: $0.start)) }
         loop = Task { [weak self] in
             var ticks = 0
             while let self {
