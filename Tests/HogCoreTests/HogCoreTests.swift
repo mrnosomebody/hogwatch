@@ -583,3 +583,53 @@ final class AdvisorTests: XCTestCase {
         XCTAssertEqual(Advisor.findings(groups: groups, system: s, streaks: busy, scan: scan, ignored: ["hog:Chrome", "awake:Chrome"], now: now).count, 3)
     }
 }
+
+final class ExplainTests: XCTestCase {
+    private func row(_ name: String, _ path: String) -> Row {
+        var p = ProcInfo(pid: 7)
+        p.name = name
+        p.path = path
+        p.appPath = Grouping.appPath(of: path)
+        return Row(id: name, name: name, main: p, procs: [p], isGroup: p.appPath != nil)
+    }
+
+    func testPlainWords() {
+        XCTAssertEqual(Explain.about("mds_stores"), "поиск Spotlight, записывает файлы в базу")
+        XCTAssertEqual(Explain.about("node: vite"), "сервер разработки сайта")
+        XCTAssertEqual(Explain.about("python3.12: train.py"), "программа на Python")
+        XCTAssertEqual(Explain.about("Firefox GPU Helper"), "рисует окна программы")
+        XCTAssertNil(Explain.about("qwertyd"))
+        XCTAssertEqual(Explain.about(row("qwertyd", "/usr/libexec/qwertyd")), "служба macOS")
+        XCTAssertEqual(Explain.about(row("thing", "/opt/homebrew/bin/thing")), "установлено через Homebrew или вручную")
+    }
+
+    /// How many of the real processes here get more than a general answer.
+    func testKnowsRealProcesses() {
+        let rows = Grouping.rows(Sampler().sample(full: false).procs, grouped: true)
+        let unknown = rows.filter { Explain.about($0.name) == nil }
+        print("LIVE explained \(rows.count - unknown.count) of \(rows.count); unknown: \(Set(unknown.map(\.name)).sorted().joined(separator: ", "))")
+        XCTAssertTrue(rows.allSatisfy { !Explain.about($0).isEmpty })
+    }
+
+    func testSimulatorIsOneThing() {
+        XCTAssertTrue(Grouping.isSimulated("/Library/Developer/CoreSimulator/Volumes/iOS_1/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/usr/libexec/diagnosticd"))
+        XCTAssertTrue(Grouping.isSimulated("/Users/me/Library/Developer/CoreSimulator/Devices/0F/data/Containers/Bundle/Application/1/My.app/My"))
+        XCTAssertFalse(Grouping.isSimulated("/usr/libexec/diagnosticd"))
+        XCTAssertEqual(Grouping.appName("/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app"), Grouping.simulator)
+    }
+
+    func testShortRate() {
+        XCTAssertEqual(Format.shortRate(0), "0 КБ/с")
+        XCTAssertEqual(Format.shortRate(1.5 * 1024 * 1024), "1,5 МБ/с")
+        XCTAssertEqual(Format.shortRate(250 * 1024 * 1024), "250 МБ/с")
+        XCTAssertEqual(Format.bytes(36 * 1024 * 1024 * 1024, whole: true), "36 ГБ")
+    }
+
+    func testLightMeter() {
+        let m = LightMeter()
+        _ = m.network()
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertGreaterThanOrEqual(m.network().down, 0)
+        XCTAssertGreaterThan(m.memory(), 1)
+    }
+}

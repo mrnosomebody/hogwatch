@@ -43,7 +43,11 @@ struct NowView: View {
         return Panel(title: "Кто занимал процессор, начиная с \(since)") {
             ForEach(t.programs, id: \.name) { p in
                 HStack(spacing: 10) {
-                    Text(p.name).lineLimit(1).frame(width: 220, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(p.name).font(.ui(12.5, .medium)).lineLimit(1)
+                        if let what = store.rows.first(where: { $0.name == p.name }).map(store.about) ?? Explain.about(p.name) { Text(what).font(.ui(10.5)).dim().lineLimit(1) }
+                    }
+                    .frame(width: 260, alignment: .leading)
                     GeometryReader { g in tone.frame(width: max(2, g.size.width * p.seconds / max(t.programs[0].seconds, 1))) }.frame(height: 6)
                     Text(Format.duration(p.seconds)).dim().monospacedDigit().frame(width: 100, alignment: .trailing)
                 }
@@ -60,8 +64,7 @@ struct NowView: View {
         }
     }
 
-    /// On yellow panels the yellow accent would vanish.
-    private var tone: Color { look.id == .cargo ? look.line.ui : (look.id == .orbit ? look.onPanel.main.ui : look.bar(.cpu).ui) }
+    private var tone: Color { look.bar(.cpu).ui }
 }
 
 private struct FindingCard: View {

@@ -35,6 +35,27 @@ public final class CpuMeter {
     }
 }
 
+/// Memory and traffic for the menu bar: two cheap questions to the kernel, no tools are started.
+public final class LightMeter {
+    private let system = SystemSampler()
+    private var last: (i: UInt64, o: UInt64, at: UInt64)?
+
+    public init() {}
+
+    public func memory() -> Double { system.memory().usedShare * 100 }
+
+    /// Bytes per second since the previous call.
+    public func network() -> (down: Double, up: Double) {
+        var i: UInt64 = 0, o: UInt64 = 0
+        guard cs_net_total(&i, &o) else { return (0, 0) }
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        defer { last = (i, o, now) }
+        guard let last, now > last.at else { return (0, 0) }
+        let dt = Double(now - last.at) / 1e9
+        return (delta(i, last.i) / dt, delta(o, last.o) / dt)
+    }
+}
+
 /// Counters of the whole machine. Not thread safe: used from one queue.
 final class SystemSampler {
     private let meter = CpuMeter()
@@ -103,7 +124,7 @@ final class SystemSampler {
         return s
     }
 
-    private func memory() -> MemoryInfo {
+    func memory() -> MemoryInfo {
         var m = MemoryInfo()
         m.total = ProcessInfo.processInfo.physicalMemory
         var vm = vm_statistics64()

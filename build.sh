@@ -8,6 +8,7 @@ APP=dist/Hogwatch.app
 rm -rf dist
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Hogwatch "$APP/Contents/MacOS/Hogwatch"
+cp -R Resources/Fonts "$APP/Contents/Resources/Fonts"
 cp Info.plist "$APP/Contents/Info.plist"
 swift tools/icon.swift dist/icon.iconset
 iconutil -c icns dist/icon.iconset -o "$APP/Contents/Resources/AppIcon.icns"

@@ -9,18 +9,18 @@ final class StatusItem: NSObject, NSPopoverDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let boar = CALayer()
     private let meter = CpuMeter()
+    private let light = LightMeter()
     private var timer: Timer?
     private var popover: NSPopover?
     private var shown = ""
+    private var written = ""
     private let store: Store
 
     init(_ store: Store) {
         self.store = store
         super.init()
         let button = item.button!
-        button.image = Boar.blank
-        button.imagePosition = .imageLeading
-        button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(toggle)
         button.wantsLayer = true
@@ -43,15 +43,24 @@ final class StatusItem: NSObject, NSPopoverDelegate {
     private func tick() {
         guard let button = item.button else { return }
         let cpu = meter.read().total
-        let title = " " + Format.percent(cpu, digits: 0)
-        if button.title != title { button.title = title }
+        var columns = [("ЦП", Format.percent(cpu, digits: 0))]
+        if store.menuMemory { columns.append(("ОЗУ", Format.percent(light.memory(), digits: 0))) }
+        let net = store.menuNetwork ? light.network() : nil
+        let speed = net.map { ("↓ " + Format.shortRate($0.down), "↑ " + Format.shortRate($0.up)) }
+        let text = columns.map { "\($0.0) \($0.1)" }.joined(separator: ", ") + (speed.map { ", \($0.0), \($0.1)" } ?? "")
+        if text != written {
+            written = text
+            button.image = Plate.image(columns, speed)
+            button.setAccessibilityLabel("Hogwatch: " + text)
+        }
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let hot = store.isHot
         let pace = cpu < 8 ? 0 : (cpu < 25 ? 1 : (cpu < 50 ? 2 : (cpu < 75 ? 3 : 4)))
         let state = "\(pace) \(hot) \(dark)"
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let rect = button.cell.flatMap { ($0 as? NSButtonCell)?.imageRect(forBounds: button.bounds) } ?? .zero
+        let plate = button.cell.flatMap { ($0 as? NSButtonCell)?.imageRect(forBounds: button.bounds) } ?? .zero
+        let rect = NSRect(x: plate.minX, y: plate.midY - 8, width: 24, height: 16)
         if boar.frame != rect { boar.frame = rect }
         if state != shown {
             shown = state
@@ -72,7 +81,6 @@ final class StatusItem: NSObject, NSPopoverDelegate {
                 run.isRemovedOnCompletion = false
                 if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { boar.add(run, forKey: "run") }
             }
-            button.setAccessibilityLabel("Hogwatch, процессор")
         }
         CATransaction.commit()
     }
@@ -99,14 +107,38 @@ final class StatusItem: NSObject, NSPopoverDelegate {
     func closePanel() { popover?.close() }
 }
 
+/// Numbers to the right of the boar: a small caption above each, two speeds of the network one above the other.
+@MainActor
+enum Plate {
+    static func image(_ columns: [(String, String)], _ speed: (String, String)?) -> NSImage {
+        // Widths are fixed, otherwise the neighbours in the menu bar would jump.
+        let column: CGFloat = 29, net: CGFloat = 56, start: CGFloat = 29
+        let size = NSSize(width: start + column * CGFloat(columns.count) + (speed == nil ? 0 : net), height: 20)
+        let image = NSImage(size: size, flipped: false) { _ in
+            func draw(_ text: String, _ font: NSFont, _ alpha: CGFloat, right: CGFloat? = nil, x: CGFloat = 0, y: CGFloat) {
+                let s = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.black.withAlphaComponent(alpha)])
+                s.draw(at: NSPoint(x: right.map { $0 - s.size().width } ?? x, y: y))
+            }
+            let digits = NSFont(name: "DINAlternate-Bold", size: 13) ?? .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+            for (i, c) in columns.enumerated() {
+                let x = start + column * CGFloat(i)
+                draw(c.0, .ui(7, .semibold), 0.65, x: x, y: 11.5)
+                draw(c.1, digits, 1, x: x, y: -1.5)
+            }
+            if let speed {
+                draw(speed.0, .ui(8.5, .semibold), 1, right: size.width, y: 9.5)
+                draw(speed.1, .ui(8.5, .semibold), 1, right: size.width, y: -0.5)
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
 /// Drawn by code, 22 by 16 points.
 enum Boar {
     enum Pose { case sleeping, running(step: Int, hot: Bool) }
-
-    static let blank: NSImage = {
-        let i = NSImage(size: NSSize(width: 24, height: 16), flipped: false) { _ in true }
-        return i
-    }()
 
     static func frame(_ pose: Pose, _ color: NSColor, _ scale: CGFloat) -> CGImage {
         let w = Int(24 * scale), h = Int(16 * scale)
@@ -184,14 +216,19 @@ struct MenuPanel: View {
                 stat("GPU", s.gpu.map { Format.percent($0, digits: 0) } ?? "–")
                 if let t = s.cpuTemp { stat("Нагрев", Format.celsius(t)) }
             }
+            HStack {
+                stat("Скачивание", Format.shortRate(s.netIn))
+                stat("Отдача", Format.shortRate(s.netOut))
+                stat("Диск", Format.rate(s.diskRead + s.diskWrite))
+            }
             if let first = store.findings.first {
                 Button { store.openWindow() } label: {
                     HStack(spacing: 8) {
                         Image(systemName: first.kind.symbol).foregroundStyle(.orange)
                         Text(first.title).fontWeight(.medium).multilineTextAlignment(.leading)
                         Spacer(minLength: 4)
-                        Text(store.findings.count > 1 ? "ещё \(store.findings.count - 1)" : "Подробнее").font(.caption).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        Text(store.findings.count > 1 ? "ещё \(store.findings.count - 1)" : "Подробнее").font(.ui(10.5)).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.ui(10.5)).foregroundStyle(.secondary)
                     }
                     .padding(8).contentShape(.rect)
                     .background(.orange.opacity(0.12), in: .rect(cornerRadius: 8))
@@ -209,10 +246,15 @@ struct MenuPanel: View {
             ForEach(store.top(metric, 6)) { row in
                 HStack(spacing: 8) {
                     Image(nsImage: Icons.icon(row.main)).resizable().scaledToFit().frame(width: 18, height: 18)
-                    Text(row.name).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(row.name).font(.ui(12.5, .medium)).lineLimit(1)
+                        Text(store.about(row)).font(.ui(10)).foregroundStyle(.secondary).lineLimit(1)
+                    }
                     Spacer()
                     Text(metric.text(row)).monospacedDigit().foregroundStyle(.secondary)
+                    // The space stays, so that the numbers line up.
                     KillButton(name: row.name) { store.stop([row], force: true) }
+                        .opacity(Killer.canFreeze(row.main) ? 1 : 0).disabled(!Killer.canFreeze(row.main))
                 }
             }
             Divider()
@@ -228,14 +270,15 @@ struct MenuPanel: View {
                 Button("Выйти") { NSApp.terminate(nil) }
             }
         }
+        .font(.ui(12.5))
         .padding(12)
-        .frame(width: 380)
+        .frame(width: 400)
     }
 
     private func stat(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+            Text(title).font(.ui(10.5)).foregroundStyle(.secondary)
+            Text(value).font(.digits(19)).monospacedDigit()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

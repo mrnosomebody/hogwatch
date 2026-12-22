@@ -5,7 +5,7 @@ public enum Format {
         String(format: "%.\(digits)f", value).replacingOccurrences(of: ".", with: ",")
     }
 
-    public static func bytes(_ value: Double, base: Double = 1024) -> String {
+    public static func bytes(_ value: Double, base: Double = 1024, whole: Bool = false) -> String {
         let units = ["Б", "КБ", "МБ", "ГБ", "ТБ"]
         var v = max(0, value)
         var i = 0
@@ -13,7 +13,13 @@ public enum Format {
             v /= base
             i += 1
         }
-        return number(v, i < 2 || v >= 100 ? 0 : (i == 2 ? 1 : 2)) + " " + units[i]
+        return number(v, whole || i < 2 || v >= 100 ? 0 : (i == 2 ? 1 : 2)) + " " + units[i]
+    }
+
+    /// For the menu bar, where every point counts.
+    public static func shortRate(_ value: Double) -> String {
+        let kb = max(0, value) / 1024
+        return kb < 999.5 ? number(kb, 0) + " КБ/с" : number(kb / 1024, kb / 1024 < 99.95 ? 1 : 0) + " МБ/с"
     }
 
     public static func rate(_ value: Double) -> String { bytes(value) + "/с" }

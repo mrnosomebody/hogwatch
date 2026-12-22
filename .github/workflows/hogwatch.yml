@@ -45,7 +45,7 @@ jobs:
           pkill -x Hogwatch; sleep 1; open -n dist/Hogwatch.app --args -tab processes -noHistory YES; sleep 10; weigh "window open, table"
           osascript -e 'tell application "System Events" to keystroke "w" using command down' || true; sleep 15; weigh "window closed again"
           pkill -x Hogwatch; sleep 1
-          for look in system cargo orbit paper dots console; do
+          for look in system dots console; do
             shot $look -look $look -preselect 2 -tab processes
           done
           # Something to find: a program on two cores, a server whose terminal is gone, a ban on sleep.
@@ -53,11 +53,12 @@ jobs:
           clang -O0 -o /tmp/render /tmp/render.c; /tmp/render &
           mkdir -p ~/shop; (cd ~/shop; python3 -m http.server 3000 </dev/null >/dev/null 2>&1 &); caffeinate -i >/dev/null 2>&1 &
           wait=170 shot now -look system -tab now -noAge YES
-          for look in cargo orbit paper dots console; do shot now-$look -look $look -tab now -noAge YES; done
+          for look in dots console; do shot now-$look -look $look -tab now -noAge YES; done
           pkill -x render || true
-          shot calm -look system -tab now
-          shot history -look orbit -tab history
-          shot free -look paper -tab free
+          shot calm -look console -tab now
+          shot settings -look console -tab settings
+          shot history -look console -tab history
+          shot free -look system -tab free
           shot ports -look console -tab ports
           shot system-tab -look dots -tab system
           pkill -x yes || true; pkill -x caffeinate || true; pkill -f "http.server 3000" || true

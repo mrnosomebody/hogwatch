@@ -58,6 +58,8 @@ final class Store: ObservableObject {
     @AppStorage("scope") var scope = Scope.all { didSet { arrange() } }
     @AppStorage("look") var lookID = LookID.system { didSet { applyAppearance() } }
     @AppStorage("interval") var interval = 2.0
+    @AppStorage("menuMemory") var menuMemory = true
+    @AppStorage("menuNetwork") var menuNetwork = true
     @AppStorage("menuBar") var menuBar = true { didSet { onMenuBarChange() } }
     @AppStorage("guard") var guardOn = true { didSet { askNotifications() } }
     @AppStorage("busyMinutes") var busyMinutes = 10
@@ -77,6 +79,9 @@ final class Store: ObservableObject {
     var popoverOpen = false { didSet { wake() } }
     private(set) var isHot = false
 
+    /// The greediest program of each resource, for the cards.
+    private(set) var leaders: [Metric: Row] = [:]
+    private var abouts: [String: String] = [:]
     /// Whole-machine series for the cards, one point per update.
     private(set) var series: [Metric: [Double]] = [:]
     private(set) var histories: [String: History] = [:]
@@ -164,6 +169,7 @@ final class Store: ObservableObject {
             (Metric.cpu, s.cpu), (.memory, s.memory.usedShare * 100), (.gpu, s.gpu ?? 0),
             (.disk, s.diskRead + s.diskWrite), (.network, s.netIn + s.netOut),
         ] { series[metric] = Array(((series[metric] ?? []) + [value]).suffix(60)) }
+        for m in [Metric.cpu, .memory, .gpu, .disk, .network] { leaders[m] = groups.max { $0.value(m) < $1.value(m) }.flatMap { $0.value(m) > 0 ? $0 : nil } }
         snapshot = snap
         if let newPorts, newPorts != ports { ports = newPorts }
         regroup(record: true)
@@ -313,6 +319,8 @@ final class Store: ObservableObject {
     /// The window is gone: give back what only it needed.
     func leaveScreen() {
         series = [:]
+        leaders = [:]
+        abouts = [:]
         histories = [:]
         rows = []
         visible = []
@@ -464,6 +472,21 @@ final class Store: ObservableObject {
         sort = metric
         self.descending = descending ?? (metric != .name && metric != .user && metric != .pid)
         arrange()
+    }
+
+    /// What a program is, in plain words. Looked up once: for apps it reads a file.
+    func about(_ row: Row) -> String {
+        let key = row.main.appPath.flatMap { row.isGroup ? $0 : nil } ?? row.name + row.main.path
+        if let a = abouts[key] { return a }
+        let a = Explain.about(row)
+        abouts[key] = a
+        return a
+    }
+
+    func sentence(_ row: Row) -> String {
+        let what = about(row)
+        let first = String(what.prefix(1)).uppercased() + String(what.dropFirst())
+        return first + (Killer.canFreeze(row.main) ? "." : ". Это часть системы, закрывать не стоит.")
     }
 
     var selectedRows: [Row] { visible.filter { selection.contains($0.id) } }

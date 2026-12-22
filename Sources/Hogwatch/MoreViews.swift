@@ -42,6 +42,7 @@ struct HistoryView: View {
                     HStack(alignment: .top, spacing: 12) {
                         Panel(title: "\(moment.time.formatted(date: .omitted, time: .standard)), процессор \(Format.percent(moment.cpu, digits: 0))" + (moment.celsius.map { ", \(Format.celsius($0))" } ?? "")) {
                             list(moment.byCpu, .cpu)
+                            Text("100% — это одно занятое ядро из \(ProcessInfo.processInfo.activeProcessorCount)").font(.ui(10.5)).dim()
                         }
                         Panel(title: "Память \(Format.percent(moment.memory, digits: 0))") { list(moment.byMemory, .memory) }
                     }
@@ -55,7 +56,7 @@ struct HistoryView: View {
         }
     }
 
-    private func tone(_ m: Metric) -> Color { look.id == .cargo ? look.line.ui : (look.id == .orbit ? look.onPanel.main.ui : look.bar(m).ui) }
+    private func tone(_ m: Metric) -> Color { look.bar(m).ui }
 
     private func chart(_ points: [BlackBox.Point?], from: Date, to: Date, time: Date) -> some View {
         GeometryReader { g in
@@ -118,10 +119,12 @@ struct HistoryView: View {
                         Text(metric == .cpu ? Format.percent(c.value) : Format.bytes(c.value)).monospacedDigit()
                     }
                     .font(look.font(12.5, .medium))
+                    if let what = now.map(store.about) ?? Explain.about(c.name) { Text(what).font(.ui(10.5)).dim().lineLimit(1) }
                     GeometryReader { g in tone(metric).frame(width: max(2, g.size.width * c.value / max(top, 0.1))) }.frame(height: 4)
                 }
-                if let now { ActionButton(title: "Завершить", small: true) { store.stop([now], force: false) } }
-                else { Text("уже закрыт").font(look.font(11)).dim().frame(width: 76) }
+                if let now, !Killer.canFreeze(now.main) { Text("система").font(look.font(11)).dim().frame(width: 84).help("Это часть macOS, закрывать не стоит") }
+                else if let now { ActionButton(title: "Завершить", small: true) { store.stop([now], force: false) }.frame(width: 84) }
+                else { Text("уже закрыт").font(look.font(11)).dim().frame(width: 84) }
             }
         }
     }
@@ -229,6 +232,10 @@ struct SettingsView: View {
                         Segments(label: "Обновлять окно каждые", options: [(1.0, "1 с"), (2.0, "2 с"), (5.0, "5 с")], value: Binding(get: { store.interval }, set: { store.interval = $0 }))
                     }
                     toggle("Кабан в строке меню", Binding(get: { store.menuBar }, set: { store.menuBar = $0 }))
+                    if store.menuBar {
+                        toggle("Память рядом с кабаном", Binding(get: { store.menuMemory }, set: { store.menuMemory = $0 }))
+                        toggle("Скорость сети рядом с кабаном", Binding(get: { store.menuNetwork }, set: { store.menuNetwork = $0 }))
+                    }
                     toggle("Запускать при входе в систему", Binding(get: { atLogin }, set: { on in
                         do {
                             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
