@@ -356,17 +356,18 @@ final class HeaderView: NSTableHeaderView {
     init(_ look: Look) {
         self.look = look
         super.init(frame: NSRect(x: 0, y: 0, width: 100, height: 28))
+        clipsToBounds = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
         look.header.setFill()
-        dirtyRect.fill()
+        bounds.fill()
         guard let table = tableView else { return }
         for (i, column) in table.tableColumns.enumerated() { column.headerCell.draw(withFrame: headerRect(ofColumn: i), in: self) }
         look.line.withAlphaComponent(min(0.5, look.line.alphaComponent)).setFill()
-        NSRect(x: dirtyRect.minX, y: bounds.maxY - 1, width: dirtyRect.width, height: 1).fill()
+        NSRect(x: bounds.minX, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
     }
 }
 
@@ -375,10 +376,12 @@ final class Corner: NSView {
     init(_ color: NSColor) {
         self.color = color
         super.init(frame: NSRect(x: 0, y: 0, width: 16, height: 28))
+        // Views no longer clip by themselves, and the dirty area may be the whole window.
+        clipsToBounds = true
     }
     required init?(coder: NSCoder) { fatalError() }
     override func draw(_ dirtyRect: NSRect) {
         color.setFill()
-        dirtyRect.fill()
+        bounds.fill()
     }
 }

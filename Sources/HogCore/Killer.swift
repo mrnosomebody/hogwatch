@@ -52,8 +52,10 @@ public enum Killer {
 
     /// Pausing a part of the system could freeze the whole screen, so only the user's own programs qualify.
     public static func canFreeze(_ p: ProcInfo) -> Bool {
-        forbidden(p) == nil && p.uid == getuid() && !p.path.isEmpty
-            && !["/System/", "/usr/libexec/", "/usr/sbin/", "/Library/Apple/"].contains { p.path.hasPrefix($0) }
+        guard forbidden(p) == nil, p.uid == getuid(), !p.path.isEmpty else { return false }
+        // Apple's own programs and web pages live in system folders, but are programs like any other.
+        if p.path.hasPrefix("/System/"), p.path.contains("/Applications/") || p.path.contains("/WebKit.framework/") { return true }
+        return !["/System/", "/usr/libexec/", "/usr/sbin/", "/Library/Apple/"].contains { p.path.hasPrefix($0) }
     }
 
     /// Background class: the process runs on the economical cores with slow disk and network.

@@ -183,6 +183,12 @@ final class LiveTests: XCTestCase {
         try Killer.tame(info, false)
         XCTAssertEqual(find(p.processIdentifier)?.tamed, false)
         XCTAssertFalse(Killer.canFreeze(ProcInfo(pid: 1, uid: 0)))
+        for (path, can) in [("/System/Applications/TextEdit.app/Contents/MacOS/TextEdit", true), ("/Applications/A.app/Contents/MacOS/A", true),
+                            ("/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", false), ("/usr/libexec/lsd", false)] {
+            var p = ProcInfo(pid: 4242, uid: getuid())
+            p.path = path
+            XCTAssertEqual(Killer.canFreeze(p), can, path)
+        }
     }
 
     func testReusedPidIsNotKilled() throws {

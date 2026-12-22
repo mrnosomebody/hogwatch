@@ -232,7 +232,7 @@ final class Store: ObservableObject {
 
     var freezable: [Row] {
         Grouping.sort(Grouping.rows(snapshot.procs, grouped: true).filter { r in
-            r.isGroup && r.main.appPath != Bundle.main.bundlePath && r.procs.allSatisfy(Killer.canFreeze)
+            r.isGroup && r.main.appPath != Bundle.main.bundlePath && Killer.canFreeze(r.main)
                 && NSRunningApplication(processIdentifier: r.main.pid)?.activationPolicy == .regular
         }, by: .memory, descending: true)
     }
@@ -247,8 +247,9 @@ final class Store: ObservableObject {
     }
 
     func freeze(_ rows: [Row]) {
-        let procs = rows.flatMap { r in [r.main] + r.procs.filter { $0.id != r.main.id } }
-        if let p = procs.first(where: { !Killer.canFreeze($0) }) { return say("«\(p.name)» — часть системы, её замораживать опасно") }
+        if let r = rows.first(where: { !Killer.canFreeze($0.main) }) { return say("«\(r.name)» — часть системы, её замораживать опасно") }
+        // Helpers that belong to the system are left alone.
+        let procs = rows.flatMap { r in [r.main] + r.procs.filter { $0.id != r.main.id && Killer.canFreeze($0) } }
         let names = Dictionary(rows.flatMap { r in r.procs.map { ($0.id, r.name) } }) { a, _ in a }
         for p in procs where !p.stopped {
             do {
