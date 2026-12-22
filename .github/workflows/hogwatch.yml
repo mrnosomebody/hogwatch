@@ -1,8 +1,9 @@
 name: hogwatch
 
-# Tests, build, weight and pictures of the screens. By hand only: minutes of a hosted Mac are expensive,
-# so the work is checked on the owner's Mac (see AGENTS.md).
-on: workflow_dispatch
+# Tests, build, weight and pictures of the screens.
+on:
+  push:
+    paths-ignore: ["**.md"]
 
 permissions:
   contents: read
