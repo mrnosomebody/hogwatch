@@ -1,5 +1,6 @@
 import AppKit
 import HogCore
+import ServiceManagement
 import SwiftUI
 import UserNotifications
 
@@ -71,6 +72,7 @@ final class Store: ObservableObject {
         didSet {
             if fnSwitch, !FnSwitcher.allowed { FnSwitcher.ask() }
             applyFn()
+            stayForFn()
         }
     }
     @Published var muted = Set(UserDefaults.standard.stringArray(forKey: "muted") ?? []) { didSet { UserDefaults.standard.set(Array(muted), forKey: "muted") } }
@@ -125,6 +127,7 @@ final class Store: ObservableObject {
         if let start = UserDefaults.standard.string(forKey: "sort").flatMap(Metric.init(rawValue:)) { sort = start }
         applyAppearance()
         applyFn()
+        stayForFn()
         askNotifications()
         frozen = (UserDefaults.standard.data(forKey: "frozen").flatMap { try? JSONDecoder().decode([Frozen].self, from: $0) } ?? [])
             .filter { Killer.isAlive(ProcInfo(pid: $0.pid, startUs: $0.start)) }
@@ -152,6 +155,16 @@ final class Store: ObservableObject {
 
     func applyFn() {
         if fnSwitch { fn.start() } else { fn.stop() }
+    }
+
+    /// The language key works only while Hogwatch runs, so it starts with the Mac. Done once: switched off by hand it stays off.
+    private func stayForFn() {
+        let d = UserDefaults.standard, path = Bundle.main.bundlePath
+        guard fnSwitch, !d.bool(forKey: "stayedForFn"), path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else { return }
+        do {
+            if SMAppService.mainApp.status != .enabled { try SMAppService.mainApp.register() }
+            d.set(true, forKey: "stayedForFn")
+        } catch { say("Не получилось включить запуск при входе: \(error.localizedDescription)") }
     }
 
     private var onScreen: Bool { popoverOpen || windowVisible }

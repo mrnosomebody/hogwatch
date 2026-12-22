@@ -191,7 +191,7 @@ struct SettingsView: View {
                 }
                 Panel(title: "Смена языка по Fn") {
                     toggle("Переключать язык сразу по нажатию Fn", Binding(get: { store.fnSwitch }, set: { store.fnSwitch = $0 }))
-                    Text("Короткое нажатие Fn (глобуса) меняет раскладку без паузы. Сочетания вроде Fn+F5 работают как обычно. Набранный текст Hogwatch не видит.").font(look.font(12)).dim()
+                    Text("Короткое нажатие Fn (глобуса) меняет раскладку без паузы. Сочетания вроде Fn+F5 работают как обычно. Набранный текст Hogwatch не видит. Работает, пока Hogwatch в строке меню.").font(look.font(12)).dim()
                     if store.fnSwitch, !fnAllowed {
                         note("Нужно разрешение macOS: «Конфиденциальность и безопасность», раздел «Мониторинг ввода», включите Hogwatch и перезапустите его.",
                              "Открыть настройки", "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")

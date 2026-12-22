@@ -12,8 +12,11 @@ cp -R Resources/Fonts "$APP/Contents/Resources/Fonts"
 cp Info.plist "$APP/Contents/Info.plist"
 swift tools/icon.swift dist/icon.iconset
 iconutil -c icns dist/icon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
-# Signed for this machine only: enough for personal use, not for giving to others.
-codesign --force --sign - "$APP"
+# For this machine only, not for giving to others. A developer's own certificate keeps the permission of macOS
+# ("Input Monitoring") after an update; without one the signature is new each time and macOS asks again.
+IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | awk '/"(Apple Development|Developer ID Application):/ {print $2; exit}')
+codesign --force --sign "${IDENTITY:--}" "$APP"
+[ -n "$IDENTITY" ] && echo "Signed with a developer certificate" || echo "Signed for this build only"
 codesign --verify --strict "$APP"
 ditto -c -k --keepParent "$APP" dist/Hogwatch.zip
 echo "Built $APP"
