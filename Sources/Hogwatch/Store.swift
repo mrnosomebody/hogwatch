@@ -278,7 +278,7 @@ final class Store: ObservableObject {
         let procs = snapshot.procs
         Task {
             var found: [JunkSection] = []
-            func add(_ s: JunkSection?, next: String?) {
+            @MainActor func add(_ s: JunkSection?, next: String?) {
                 if let s, !s.items.isEmpty { found.append(s) }
                 junk = found.sorted { $0.bytes > $1.bytes }
                 junkStep = next
