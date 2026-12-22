@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds dist/Hogwatch.app. Needs a Mac with Xcode or its command line tools.
-# With --install also puts it into ~/Applications and opens it.
+# With --install also puts it into /Applications (or ~/Applications without the right to write there) and opens it.
 set -euo pipefail
 cd "$(dirname "$0")"
 swift build -c release
@@ -24,9 +24,13 @@ if [ "${1:-}" = "--install" ]; then
     osascript -e 'quit app "Hogwatch"' || true
     for _ in $(seq 20); do pgrep -x Hogwatch >/dev/null || break; sleep 0.5; done
   fi
-  mkdir -p ~/Applications
-  rm -rf ~/Applications/Hogwatch.app
-  ditto "$APP" ~/Applications/Hogwatch.app
-  open ~/Applications/Hogwatch.app
-  echo "Installed ~/Applications/Hogwatch.app"
+  DIR=/Applications
+  [ -w "$DIR" ] || DIR=~/Applications
+  mkdir -p "$DIR"
+  rm -rf "$DIR/Hogwatch.app"
+  ditto "$APP" "$DIR/Hogwatch.app"
+  # Earlier versions lived in the home folder: two copies would confuse Spotlight and the start at login.
+  [ "$DIR" = ~/Applications ] || rm -rf ~/Applications/Hogwatch.app
+  open "$DIR/Hogwatch.app"
+  echo "Installed $DIR/Hogwatch.app"
 fi

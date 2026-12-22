@@ -22,12 +22,12 @@
 ```bash
 git clone https://github.com/mrnosomebody/hogwatch
 cd hogwatch
-./build.sh --install    # соберёт, положит в ~/Applications и откроет
+./build.sh --install    # соберёт, положит в /Applications и откроет
 ```
 
 Обновить: `git pull && ./build.sh --install`. Только собрать: `./build.sh`, готовое приложение будет в `dist`. Тесты: `swift test`.
 
-Удалить: выйти из Hogwatch, стереть `~/Applications/Hogwatch.app` и `~/Library/Application Support/Hogwatch`.
+Удалить: выйти из Hogwatch, стереть `/Applications/Hogwatch.app` и `~/Library/Application Support/Hogwatch`.
 
 ## Как пользоваться
 1. **Начать с раздела «Сейчас».** Он называет программу, которая долго грузит процессор, подсказывает, что закрыть при нехватке памяти, находит забытые серверы, процессы без терминала и симуляторы, показывает, кто не даёт Mac уснуть. Колокольчик у пункта означает «это нормально, не напоминать».
