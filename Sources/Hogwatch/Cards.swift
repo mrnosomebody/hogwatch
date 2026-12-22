@@ -23,7 +23,8 @@ struct Chart: View {
 
     private func line(_ context: GraphicsContext, _ size: CGSize, _ peak: Double) {
         guard values.count > 1 else { return }
-        let step = size.width / 59
+        // A young chart fills its place too, not a corner of it.
+        let step = size.width / CGFloat(max(1, values.count - 1))
         var line = Path()
         for (i, v) in values.enumerated() {
             let p = CGPoint(x: size.width - CGFloat(values.count - 1 - i) * step, y: size.height - 1 - (size.height - 2) * v / peak)

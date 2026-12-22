@@ -19,6 +19,11 @@ private func hex(_ v: UInt32, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: alpha)
 }
 
+/// One colour for the light theme and one for the dark.
+private func pair(_ light: NSColor, _ dark: NSColor) -> NSColor {
+    NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
+}
+
 /// Text on a surface: main, secondary, faint.
 struct Ink {
     let main, dim, faint: NSColor
@@ -75,8 +80,12 @@ struct Look {
         case .system:
             return Look(id: .system)
         case .glass:
-            return Look(id: .glass, line: .separatorColor, table: .textBackgroundColor.withAlphaComponent(0.35), stripe: .textBackgroundColor.withAlphaComponent(0.5),
-                        header: .windowBackgroundColor, corner: 16, floatingTable: true)
+            let second = pair(hex(0x3A3554), hex(0xC9C6DD)), ink = Ink(main: pair(hex(0x17142B), .white), dim: second, faint: second.withAlphaComponent(0.7))
+            return Look(id: .glass, onWindow: ink, onPanel: ink, onTable: ink, line: pair(hex(0x3A3554, 0.2), hex(0xFFFFFF, 0.2)),
+                        accent: pair(hex(0x5A48E8), hex(0x8C7BFF)), onAccent: .white, danger: hex(0xE5484D), table: .clear, stripe: pair(hex(0xFFFFFF, 0.22), hex(0xFFFFFF, 0.05)),
+                        // Rows pass under the header, so it is nearly opaque.
+                        header: pair(hex(0xEFEAF8, 0.96), hex(0x2A2748, 0.96)), selection: pair(hex(0x5A48E8, 0.85), hex(0x7564F0, 0.85)), onSelection: .white,
+                        corner: 20, floatingTable: true)
         case .dots:
             let ink = Ink(main: hex(0xF2F0ED), dim: hex(0xA39F9A), faint: hex(0x6E6B68))
             return Look(id: .dots, dark: true, onWindow: Ink(main: hex(0xFBF5EE), dim: hex(0xDDD0C3), faint: hex(0xA39F9A)), onPanel: ink, onTable: ink,
@@ -149,38 +158,10 @@ struct WindowBackground: View {
     var body: some View {
         switch look.id {
         case .system: Color(nsColor: .windowBackgroundColor)
-        case .glass: Behind()
+        case .glass: GlassBackdrop()
         case .dots: LinearGradient(colors: [hex(0x8A6244).ui, hex(0x3A2D25).ui, hex(0x191817).ui], startPoint: .topLeading, endPoint: .bottomTrailing)
         case .console: LinearGradient(colors: [hex(0x857A74).ui, hex(0x625954).ui], startPoint: .top, endPoint: .bottom)
         }
-    }
-}
-
-/// What lies behind the window, blurred by macOS itself. With "reduce transparency" on it is a plain colour.
-private struct Behind: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
-        v.material = .underWindowBackground
-        v.blendingMode = .behindWindow
-        v.state = .active
-        return v
-    }
-
-    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
-}
-
-private extension View {
-    /// Liquid Glass of macOS 26; before it, the usual material.
-    @ViewBuilder func glass(_ shape: RoundedRectangle) -> some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26, *) { glassEffect(.regular, in: shape) } else { frosted(shape) }
-        #else
-        frosted(shape)
-        #endif
-    }
-
-    func frosted(_ shape: RoundedRectangle) -> some View {
-        background(.thinMaterial, in: shape).overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
     }
 }
 
@@ -197,12 +178,8 @@ struct Surface: ViewModifier {
                 .background(.quaternary.opacity(0.4), in: shape)
                 .overlay(shape.strokeBorder(look.accent.ui.opacity(active ? 0.8 : 0), lineWidth: 1.5))
         case .glass:
-            if look.onGlass {
-                content.background(Color.primary.opacity(0.06), in: shape)
-                    .overlay(shape.strokeBorder(LinearGradient(colors: [.primary.opacity(0.2), .primary.opacity(0.05)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
-            } else {
-                content.glass(shape).overlay(shape.strokeBorder(look.accent.ui.opacity(active ? 0.8 : 0), lineWidth: 1.5))
-            }
+            content.modifier(GlassPiece(radius: look.corner, bends: !look.onGlass, lifted: !look.onGlass))
+                .overlay(shape.strokeBorder(look.accent.ui.opacity(active ? 0.85 : 0), lineWidth: 2))
         case .dots:
             content.ink(look.onPanel).background(look.panel.ui, in: shape)
                 .overlay(shape.strokeBorder(active ? look.accent.ui : Color.white.opacity(0.07), lineWidth: active ? 1.5 : 1))
@@ -231,7 +208,7 @@ struct ActionButton: View {
             Button(action: action) {
                 Text(title).font(look.font(small ? 11 : 12, .semibold))
                     .padding(.horizontal, small ? 8 : 14).padding(.vertical, small ? 3 : 6)
-                    .foregroundStyle(danger ? look.onDanger.ui : ink.main.ui)
+                    .foregroundStyle(danger ? look.onDanger.ui : ink.main.ui).lineLimit(1).fixedSize()
                     .modifier(ButtonFace(danger: danger))
                     .contentShape(.rect)
             }
@@ -256,12 +233,14 @@ private struct ButtonFace: ViewModifier {
     @Environment(\.ink) private var ink
     let danger: Bool
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: look.id == .dots || look.id == .glass ? 20 : min(look.corner, 8))
-        if danger {
+        let shape = RoundedRectangle(cornerRadius: look.id == .dots ? 20 : min(look.corner, 8))
+        if look.id == .glass {
+            content.modifier(GlassPiece(radius: 20, tint: danger ? look.danger.ui : nil, bends: false, lifted: false))
+        } else if danger {
             content.background(look.danger.ui, in: shape)
         } else {
             content.background(look.id == .console ? Color.black.opacity(0.22) : .clear, in: shape)
-                .overlay(shape.strokeBorder(ink.main.ui.opacity(look.id == .console || look.id == .glass ? 0.2 : 0.9), lineWidth: 1))
+                .overlay(shape.strokeBorder(ink.main.ui.opacity(look.id == .console ? 0.2 : 0.9), lineWidth: 1))
         }
     }
 }
@@ -280,10 +259,10 @@ struct Segments<T: Hashable>: View {
             ForEach(options, id: \.0) { option in
                 let on = option.0 == value
                 Button { value = option.0 } label: {
-                    Text(option.1).font(look.font(large ? 13 : 12, on ? .bold : .medium))
-                        .padding(.horizontal, large ? 14 : 10).padding(.vertical, large ? 6 : 5)
+                    Text(option.1).font(look.font(large ? 12.5 : 12, on ? .bold : .medium)).lineLimit(1).fixedSize()
+                        .padding(.horizontal, large ? 11 : 10).padding(.vertical, large ? 6 : 5)
                         .foregroundStyle(on ? chosen.text : ink.main.ui)
-                        .background(on ? chosen.fill : .clear, in: RoundedRectangle(cornerRadius: radius))
+                        .modifier(Chosen(on: on, fill: chosen.fill, radius: radius))
                         .contentShape(.rect)
                 }
                 .buttonStyle(PressStyle())
@@ -291,7 +270,8 @@ struct Segments<T: Hashable>: View {
             }
         }
         .padding(look.id != .dots ? 3 : 0)
-        .background(look.id != .dots ? (look.dark != true ? ink.main.ui.opacity(0.07) : Color.black.opacity(0.22)) : .clear, in: RoundedRectangle(cornerRadius: radius + 3))
+        .modifier(Tray(radius: radius + 3))
+        .background(look.id == .system || look.id == .console ? (look.dark != true ? ink.main.ui.opacity(0.07) : Color.black.opacity(0.22)) : .clear, in: RoundedRectangle(cornerRadius: radius + 3))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
     }
@@ -313,6 +293,26 @@ struct Segments<T: Hashable>: View {
     }
 }
 
+/// The chosen one is a lens of coloured glass.
+private struct Chosen: ViewModifier {
+    @Environment(\.look) private var look
+    let on: Bool
+    let fill: Color
+    let radius: CGFloat
+    func body(content: Content) -> some View {
+        if look.id == .glass, on { content.modifier(GlassPiece(radius: radius, tint: fill, bends: false, lifted: false)) }
+        else { content.background(on ? fill : .clear, in: RoundedRectangle(cornerRadius: radius)) }
+    }
+}
+
+private struct Tray: ViewModifier {
+    @Environment(\.look) private var look
+    let radius: CGFloat
+    func body(content: Content) -> some View {
+        if look.id == .glass { content.modifier(GlassPiece(radius: radius, bends: !look.onGlass, lifted: !look.onGlass)) } else { content }
+    }
+}
+
 struct SearchField: View {
     @Environment(\.look) private var look
     @Environment(\.ink) private var ink
@@ -321,14 +321,16 @@ struct SearchField: View {
 
     var body: some View {
         if look.custom {
-            let shape = RoundedRectangle(cornerRadius: look.id == .dots || look.id == .glass ? 20 : min(look.corner, 9))
-            HStack(spacing: 6) {
+            let shape = RoundedRectangle(cornerRadius: look.id == .dots ? 20 : min(look.corner, 9))
+            let field = HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").font(.ui(10.5)).dim()
                 TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(ink.dim.ui)).textFieldStyle(.plain).font(look.font(12))
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Color.black.opacity(look.dark == true ? 0.25 : 0.05), in: shape)
-            .overlay(shape.strokeBorder(ink.main.ui.opacity(0.25), lineWidth: 1))
+            if look.id == .glass { field.modifier(GlassPiece(radius: 20)) } else {
+                field.background(Color.black.opacity(look.dark == true ? 0.25 : 0.05), in: shape)
+                    .overlay(shape.strokeBorder(ink.main.ui.opacity(0.25), lineWidth: 1))
+            }
         } else {
             TextField(prompt, text: $text).textFieldStyle(.roundedBorder).font(.ui(12))
         }

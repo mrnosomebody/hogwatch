@@ -18,7 +18,9 @@ public enum Format {
 
     /// For the menu bar, where every point counts.
     public static func shortRate(_ value: Double) -> String {
-        let kb = max(0, value) / 1024
+        var kb = max(0, value) / 1024
+        // Two figures are enough, and the menu bar is drawn again less often.
+        if kb >= 100, kb < 999.5 { kb = (kb / 10).rounded() * 10 }
         return kb < 999.5 ? number(kb, 0) + " КБ/с" : number(kb / 1024, kb / 1024 < 99.95 ? 1 : 0) + " МБ/с"
     }
 

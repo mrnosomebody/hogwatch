@@ -8,10 +8,15 @@ import SwiftUI
 final class StatusItem: NSObject, NSPopoverDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let boar = CALayer()
+    /// Numbers are a layer like the boar: a new image of the button would make macOS lay out the menu bar each time.
+    private let plate = CALayer()
+    private var wide = NSSize.zero
     private let meter = CpuMeter()
     private let light = LightMeter()
     private var timer: Timer?
     private var popover: NSPopover?
+    private var glass: GlassPanel?
+    private var closedAt = Date.distantPast
     private var shown = ""
     private var written = ""
     private let store: Store
@@ -26,6 +31,7 @@ final class StatusItem: NSObject, NSPopoverDelegate {
         button.wantsLayer = true
         boar.contentsGravity = .resizeAspect
         button.layer?.addSublayer(boar)
+        button.layer?.addSublayer(plate)
         _ = meter.read()
         tick()
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
@@ -61,20 +67,30 @@ final class StatusItem: NSObject, NSPopoverDelegate {
         let net = store.menuNetwork ? read : nil
         let speed = net.map { ("↓ " + Format.shortRate($0.down), "↑ " + Format.shortRate($0.up)) }
         let text = columns.map { "\($0.0) \($0.1)" }.joined(separator: ", ") + (speed.map { ", \($0.0), \($0.1)" } ?? "")
-        if text != written {
-            written = text
-            button.image = Plate.image(columns, speed)
-            button.setAccessibilityLabel("Hogwatch: " + text)
-        }
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let size = Plate.size(columns.count, speed: speed != nil)
+        if size != wide {
+            wide = size
+            // Empty, it only holds the place.
+            button.image = NSImage(size: size, flipped: false) { _ in true }
+        }
         let hot = store.isHot
         let pace = cpu < 8 ? 0 : (cpu < 25 ? 1 : (cpu < 50 ? 2 : (cpu < 75 ? 3 : 4)))
         let state = "\(pace) \(hot) \(dark)"
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let plate = button.cell.flatMap { ($0 as? NSButtonCell)?.imageRect(forBounds: button.bounds) } ?? .zero
-        let rect = NSRect(x: plate.minX, y: plate.midY - 8, width: 24, height: 16)
+        let place = button.cell.flatMap { ($0 as? NSButtonCell)?.imageRect(forBounds: button.bounds) } ?? .zero
+        let rect = NSRect(x: place.minX, y: place.midY - 8, width: 24, height: 16)
         if boar.frame != rect { boar.frame = rect }
+        if plate.frame != place { plate.frame = place }
+        let words = "\(dark) \(text)"
+        if words != written {
+            written = words
+            let scale = button.window?.backingScaleFactor ?? 2
+            plate.contentsScale = scale
+            plate.contents = Plate.draw(columns, speed, dark ? .white : .black, scale)
+            button.setAccessibilityLabel("Hogwatch: " + text)
+        }
         if state != shown {
             shown = state
             let scale = button.window?.backingScaleFactor ?? 2
@@ -100,9 +116,21 @@ final class StatusItem: NSObject, NSPopoverDelegate {
 
     @objc private func toggle() {
         if let popover { return popover.close() }
+        // A click on the boar has already closed the panel by taking the focus away.
+        if glass != nil || Date().timeIntervalSince(closedAt) < 0.3 { return closePanel() }
         if let button = item.button, let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown {
             let speeds = store.menuNetwork ? Plate.net + (button.bounds.width - (button.image?.size.width ?? 0)) / 2 : 0
             store.panelNet = speeds > 0 && button.convert(event.locationInWindow, from: nil).x > button.bounds.maxX - speeds
+        }
+        if store.lookID == .glass, let button = item.button, let window = button.window {
+            store.popoverOpen = true
+            let panel = GlassPanel(MenuPanel(store: store), under: window.convertToScreen(button.convert(button.bounds, to: nil)), on: window.screen) { [weak self] in
+                self?.glass = nil
+                self?.closedAt = Date()
+                self?.store.popoverOpen = false
+            }
+            glass = panel
+            return panel.makeKeyAndOrderFront(nil)
         }
         let p = NSPopover()
         p.behavior = .transient
@@ -121,36 +149,45 @@ final class StatusItem: NSObject, NSPopoverDelegate {
         store.popoverOpen = false
     }
 
-    func closePanel() { popover?.close() }
+    func closePanel() {
+        popover?.close()
+        glass?.close()
+    }
 }
 
 /// Numbers to the right of the boar: a small caption above each, two speeds of the network one above the other.
 @MainActor
 enum Plate {
     static let net: CGFloat = 56
-    static func image(_ columns: [(String, String)], _ speed: (String, String)?) -> NSImage {
-        // Widths are fixed, otherwise the neighbours in the menu bar would jump.
-        let column: CGFloat = 29, start: CGFloat = 29
-        let size = NSSize(width: start + column * CGFloat(columns.count) + (speed == nil ? 0 : net), height: 20)
-        let image = NSImage(size: size, flipped: false) { _ in
-            func draw(_ text: String, _ font: NSFont, _ alpha: CGFloat, right: CGFloat? = nil, x: CGFloat = 0, y: CGFloat) {
-                let s = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.black.withAlphaComponent(alpha)])
-                s.draw(at: NSPoint(x: right.map { $0 - s.size().width } ?? x, y: y))
-            }
-            let digits = NSFont(name: "DINAlternate-Bold", size: 13) ?? .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-            for (i, c) in columns.enumerated() {
-                let x = start + column * CGFloat(i)
-                draw(c.0, .ui(7, .semibold), 0.65, x: x, y: 11.5)
-                draw(c.1, digits, 1, x: x, y: -1.5)
-            }
-            if let speed {
-                draw(speed.0, .ui(8.5, .semibold), 1, right: size.width, y: 9.5)
-                draw(speed.1, .ui(8.5, .semibold), 1, right: size.width, y: -0.5)
-            }
-            return true
+    private static let column: CGFloat = 29, start: CGFloat = 29
+    private static let digits = NSFont(name: "DINAlternate-Bold", size: 13) ?? .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+    private static let caption = NSFont.ui(7, .semibold), small = NSFont.ui(8.5, .semibold)
+
+    /// Widths are fixed, otherwise the neighbours in the menu bar would jump.
+    static func size(_ columns: Int, speed: Bool) -> NSSize { NSSize(width: start + column * CGFloat(columns) + (speed ? net : 0), height: 20) }
+
+    static func draw(_ columns: [(String, String)], _ speed: (String, String)?, _ color: NSColor, _ scale: CGFloat) -> CGImage? {
+        let size = Self.size(columns.count, speed: speed != nil)
+        guard let c = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        c.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+        func write(_ text: String, _ font: NSFont, _ alpha: CGFloat, right: CGFloat? = nil, x: CGFloat = 0, y: CGFloat) {
+            let s = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color.withAlphaComponent(alpha)])
+            s.draw(at: NSPoint(x: right.map { $0 - s.size().width } ?? x, y: y))
         }
-        image.isTemplate = true
-        return image
+        for (i, c) in columns.enumerated() {
+            let x = start + column * CGFloat(i)
+            write(c.0, caption, 0.65, x: x, y: 11.5)
+            write(c.1, digits, 1, x: x, y: -1.5)
+        }
+        if let speed {
+            write(speed.0, small, 1, right: size.width, y: 9.5)
+            write(speed.1, small, 1, right: size.width, y: -0.5)
+        }
+        return c.makeImage()
     }
 }
 
@@ -240,7 +277,7 @@ struct MenuPanel: View {
             footer
         }
         .font(.ui(12.5))
-        .padding(12)
+        .padding(look.id == .glass ? 16 : 12)
         .frame(width: 400)
         .ink(look.onWindow)
         .tint(look.custom ? look.accent.ui : nil)
@@ -301,15 +338,15 @@ struct MenuPanel: View {
 
     private var footer: some View {
         HStack {
-            Button("Открыть Hogwatch") { store.openWindow() }
+            ActionButton(title: "Открыть Hogwatch", small: true) { store.openWindow() }
             Spacer()
             if store.frozen.isEmpty {
-                Button("Освободить Mac") { store.freeMac() }.disabled(store.freeList.isEmpty)
+                ActionButton(title: "Освободить Mac", small: true) { store.freeMac() }.disabled(store.freeList.isEmpty)
                     .help(store.freeList.isEmpty ? "Сначала выберите программы в разделе «Освободить»" : "Заморозить программы из вашего списка")
             } else {
-                Button("Вернуть всё") { store.unfreeze(store.frozen) }
+                ActionButton(title: "Вернуть всё", small: true) { store.unfreeze(store.frozen) }
             }
-            Button("Выйти") { NSApp.terminate(nil) }
+            ActionButton(title: "Выйти", small: true) { NSApp.terminate(nil) }
         }
     }
 
