@@ -1,0 +1,522 @@
+import AppKit
+import HogCore
+import SwiftUI
+import UserNotifications
+
+enum Tab: String, CaseIterable { case processes, history, system, ports, free, settings }
+enum Scope: String, CaseIterable { case all, mine, others }
+
+struct History {
+    var cpu: [Float] = []
+    var memory: [Float] = []
+    mutating func add(_ c: Double, _ m: UInt64) {
+        cpu.append(Float(c))
+        memory.append(Float(m))
+        if cpu.count > 60 {
+            cpu.removeFirst()
+            memory.removeFirst()
+        }
+    }
+}
+
+/// A process we stopped ourselves; remembered on disk so that a crash can't leave it frozen for good.
+struct Frozen: Codable, Equatable {
+    let pid: Int32
+    let start: UInt64
+    let name: String
+}
+
+@MainActor
+final class Store: ObservableObject {
+    @Published private(set) var snapshot = Snapshot()
+    @Published private(set) var rows: [Row] = []
+    @Published private(set) var visible: [Row] = []
+    @Published private(set) var ports: [PortInfo] = []
+    @Published private(set) var ready = false
+    @Published var selection: Set<String> = []
+    @Published var search = "" { didSet { arrange() } }
+    @Published var paused = false
+    @Published var message: String?
+    @Published private(set) var frozen: [Frozen] = [] { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(frozen), forKey: "frozen") } }
+    @Published private(set) var historyAt = Date()
+    /// Energy by program since Hogwatch started, watt-hours.
+    @Published private(set) var energy: [(name: String, wh: Double)] = []
+    @Published private(set) var sort = Metric.cpu
+    @Published private(set) var descending = true
+
+    @AppStorage("tab") var tab = Tab.processes { didSet { wake() } }
+    @AppStorage("grouped") var grouped = true { didSet { regroup() } }
+    @AppStorage("scope") var scope = Scope.all { didSet { arrange() } }
+    @AppStorage("look") var lookID = LookID.system { didSet { applyAppearance() } }
+    @AppStorage("interval") var interval = 2.0
+    @AppStorage("menuBar") var menuBar = true { didSet { onMenuBarChange() } }
+    @AppStorage("guard") var guardOn = true { didSet { askNotifications() } }
+    @AppStorage("busyMinutes") var busyMinutes = 10
+    @AppStorage("fnSwitch") var fnSwitch = false {
+        didSet {
+            if fnSwitch, !FnSwitcher.allowed { FnSwitcher.ask() }
+            applyFn()
+        }
+    }
+    @Published var muted = Set(UserDefaults.standard.stringArray(forKey: "muted") ?? []) { didSet { UserDefaults.standard.set(Array(muted), forKey: "muted") } }
+    @Published private(set) var freeList = Set(UserDefaults.standard.stringArray(forKey: "freeList") ?? []) { didSet { UserDefaults.standard.set(Array(freeList), forKey: "freeList") } }
+
+    var openWindow: () -> Void = {}
+    var onMenuBarChange: () -> Void = {}
+    var keyWindow: () -> NSWindow? = { nil }
+    var popoverOpen = false { didSet { wake() } }
+    private(set) var isHot = false
+
+    /// Whole-machine series for the cards, one point per update.
+    private(set) var series: [Metric: [Double]] = [:]
+    private(set) var histories: [String: History] = [:]
+    let blackBox = BlackBox(folder: UserDefaults.standard.bool(forKey: "noHistory") ? nil : BlackBox.defaultFolder)
+
+    private let queue = DispatchQueue(label: "hogwatch.sampler", qos: .utility)
+    private let sampler = Sampler()
+    private let watchdog = Watchdog()
+    private let fn = FnSwitcher()
+    private var joules: [String: Double] = [:]
+    private var lastTick: Date?
+    private var recordedAt = Date.distantPast
+    private var savedAt = Date()
+    private var messageTask: Task<Void, Never>?
+    private var nap: Task<Void, Never>?
+    private var loop: Task<Void, Never>?
+
+    /// In the background one look at the processes every ten seconds is enough.
+    private static let quietInterval = BlackBox.step
+
+    func start() {
+        if let start = UserDefaults.standard.string(forKey: "sort").flatMap(Metric.init(rawValue:)) { sort = start }
+        applyAppearance()
+        applyFn()
+        askNotifications()
+        frozen = (UserDefaults.standard.data(forKey: "frozen").flatMap { try? JSONDecoder().decode([Frozen].self, from: $0) } ?? [])
+        loop = Task { [weak self] in
+            var ticks = 0
+            while let self {
+                if !(self.paused && self.onScreen) || ticks == 0 { await self.update() }
+                ticks += 1
+                // The first rates need two pictures, so the second one is taken soon.
+                let pause = ticks == 1 ? 0.8 : (self.onScreen ? self.interval : Self.quietInterval)
+                let nap = Task { _ = try? await Task.sleep(for: .seconds(pause), tolerance: .seconds(pause * 0.1)) }
+                self.nap = nap
+                await nap.value
+            }
+        }
+    }
+
+    /// Takes the next picture now.
+    func wake() { nap?.cancel() }
+
+    /// Alerts and menus follow the look too.
+    func applyAppearance() {
+        NSApp?.appearance = Look.named(lookID).dark.map { NSAppearance(named: $0 ? .darkAqua : .aqua)! }
+    }
+
+    func applyFn() {
+        if fnSwitch { fn.start() } else { fn.stop() }
+    }
+
+    private var onScreen: Bool { popoverOpen || windowVisible }
+
+    private var windowVisible: Bool {
+        keyWindow()?.occlusionState.contains(.visible) ?? false
+    }
+
+    private func update() async {
+        let sampler = sampler
+        let full = onScreen
+        let wantPorts = full && (tab == .ports || (!selection.isEmpty && ports.isEmpty))
+        let (snap, newPorts) = await withCheckedContinuation { done in
+            queue.async { autoreleasepool { done.resume(returning: (sampler.sample(full: full), wantPorts ? Ports.listening() : nil)) } }
+        }
+        isHot = (snap.system.cpuTemp ?? 0) >= 90 || snap.system.thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        let groups = Grouping.rows(snap.procs, grouped: true)
+        keepRecord(snap, groups)
+        // Without a screen nothing is published: nobody would see it.
+        guard full else { return }
+        let s = snap.system
+        for (metric, value) in [
+            (Metric.cpu, s.cpu), (.memory, s.memory.usedShare * 100), (.gpu, s.gpu ?? 0),
+            (.disk, s.diskRead + s.diskWrite), (.network, s.netIn + s.netOut),
+        ] { series[metric] = Array(((series[metric] ?? []) + [value]).suffix(60)) }
+        snapshot = snap
+        if let newPorts, newPorts != ports { ports = newPorts }
+        regroup(record: true)
+        energy = joules.sorted { $0.value > $1.value }.prefix(6).map { ($0.key, $0.value / 3600) }
+        ready = true
+        // For pictures of the screens: "-preselect 2" selects the second row at launch.
+        if preselect > 0, series[.cpu]?.count == 3, visible.count >= preselect { selection = [visible[preselect - 1].id] }
+    }
+
+    /// The black box, the watchdog and the energy account work with and without the window.
+    private func keepRecord(_ snap: Snapshot, _ groups: [Row]) {
+        let now = snap.time
+        if let last = lastTick {
+            // A long gap is sleep, not work.
+            let dt = min(30, now.timeIntervalSince(last))
+            for g in groups where g.watts > 0.001 { joules[g.name, default: 0] += g.watts * dt }
+        }
+        lastTick = now
+        // The very first picture has no rates yet.
+        guard now.timeIntervalSince(recordedAt) >= Self.quietInterval - 1, snap.ownCpu > 0 else { return }
+        recordedAt = now
+        blackBox.add(groups, system: snap.system, at: now)
+        if onScreen { historyAt = now }
+        if now.timeIntervalSince(savedAt) > 300 {
+            savedAt = now
+            queue.async { [blackBox] in blackBox.save() }
+        }
+        guard guardOn else { return }
+        watchdog.busyMinutes = busyMinutes
+        watchdog.muted = muted
+        for alert in watchdog.check(snap.procs, at: now) { notify(alert) }
+    }
+
+    /// The window is gone: give back what only it needed.
+    func leaveScreen() {
+        series = [:]
+        histories = [:]
+        rows = []
+        visible = []
+        ports = []
+        snapshot = Snapshot()
+        ready = false
+        Icons.forget()
+        malloc_zone_pressure_relief(nil, 0)
+    }
+
+    func shutDown() {
+        loop?.cancel()
+        // A frozen program without us could only be revived from Terminal.
+        unfreeze(frozen)
+        blackBox.save()
+    }
+
+    // MARK: Watchdog
+
+    private func askNotifications() {
+        guard guardOn, Bundle.main.bundleIdentifier != nil, !UserDefaults.standard.bool(forKey: "noHistory") else { return }
+        let center = UNUserNotificationCenter.current()
+        let end = UNNotificationAction(identifier: "end", title: "Завершить", options: [.destructive])
+        let mute = UNNotificationAction(identifier: "mute", title: "Не следить")
+        center.setNotificationCategories([UNNotificationCategory(identifier: "trouble", actions: [end, mute], intentIdentifiers: [])])
+        center.requestAuthorization(options: [.alert]) { _, _ in }
+    }
+
+    private func notify(_ alert: Watchdog.Alert) {
+        let content = UNMutableNotificationContent()
+        content.title = alert.proc.name
+        content.body = switch alert.trouble {
+        case .busy(let minutes): "Уже \(minutes) мин занимает \(Format.percent(alert.proc.cpu, digits: 0)) ядра."
+        case .leaking(let grown, _): "За час память выросла на \(Format.bytes(Double(grown))) и продолжает расти, сейчас \(Format.bytes(Double(alert.proc.memory)))."
+        }
+        content.categoryIdentifier = "trouble"
+        content.userInfo = ["id": alert.proc.id, "name": alert.proc.name]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: alert.proc.id, content: content, trigger: nil))
+    }
+
+    func answer(action: String, id: String, name: String) async {
+        if action == "mute" { muted.insert(name) }
+        else if action == "end" {
+            // The number may belong to another process by now, the start time tells.
+            let sampler = sampler
+            let snap = await withCheckedContinuation { done in queue.async { done.resume(returning: sampler.sample(full: false)) } }
+            if let p = snap.procs.first(where: { $0.id == id }) { stop(p, force: false) }
+        } else { openWindow() }
+    }
+
+    // MARK: Freezing and taming
+
+    var freezable: [Row] {
+        Grouping.sort(Grouping.rows(snapshot.procs, grouped: true).filter { r in
+            r.isGroup && r.main.appPath != Bundle.main.bundlePath && r.procs.allSatisfy(Killer.canFreeze)
+                && NSRunningApplication(processIdentifier: r.main.pid)?.activationPolicy == .regular
+        }, by: .memory, descending: true)
+    }
+
+    func setFree(_ path: String, _ on: Bool) { if on { freeList.insert(path) } else { freeList.remove(path) } }
+
+    func freeMac() {
+        let rows = freezable.filter { freeList.contains($0.main.appPath ?? "") && !$0.main.stopped }
+        guard !rows.isEmpty else { return say("Программы из списка сейчас не запущены") }
+        freeze(rows)
+        say("Заморожено программ: \(rows.count). Вернуть можно в разделе «Освободить».")
+    }
+
+    func freeze(_ rows: [Row]) {
+        let procs = rows.flatMap { r in [r.main] + r.procs.filter { $0.id != r.main.id } }
+        if let p = procs.first(where: { !Killer.canFreeze($0) }) { return say("«\(p.name)» — часть системы, её замораживать опасно") }
+        let names = Dictionary(rows.flatMap { r in r.procs.map { ($0.id, r.name) } }) { a, _ in a }
+        for p in procs where !p.stopped {
+            do {
+                try Killer.send(.pause, to: p)
+                frozen.append(Frozen(pid: p.pid, start: p.startUs, name: names[p.id] ?? p.name))
+            } catch { continue }
+        }
+        wake()
+    }
+
+    func unfreeze(_ list: [Frozen]) {
+        // Helpers first, so that the program wakes with everything it needs.
+        for f in list.reversed() { try? Killer.send(.resume, to: ProcInfo(pid: f.pid, uid: getuid(), startUs: f.start)) }
+        frozen.removeAll { list.contains($0) }
+        wake()
+    }
+
+    func resume(_ rows: [Row]) {
+        let ids = Set(rows.flatMap { $0.procs.map(\.id) })
+        unfreeze(frozen.filter { ids.contains("\($0.pid)-\($0.start)") })
+        // Those stopped by someone else, for example in a terminal.
+        for p in rows.flatMap(\.procs) where p.stopped { try? Killer.send(.resume, to: p) }
+        wake()
+    }
+
+    func tame(_ rows: [Row], _ on: Bool) {
+        var done = 0
+        for p in rows.flatMap(\.procs) where Killer.canFreeze(p) { if (try? Killer.tame(p, on)) != nil { done += 1 } }
+        if done == 0 { say("Усмирять можно только свои программы, не части системы") }
+        else { say(on ? "«\(rows[0].name)» переведена на экономные ядра" : "«\(rows[0].name)» снова работает в полную силу") }
+        wake()
+    }
+
+    private let preselect = UserDefaults.standard.integer(forKey: "preselect")
+
+    private func regroup(record: Bool = false) {
+        rows = Grouping.rows(snapshot.procs, grouped: grouped)
+        if record {
+            var next: [String: History] = [:]
+            for r in rows {
+                var h = histories[r.id] ?? History()
+                h.add(r.cpu, r.memory)
+                next[r.id] = h
+            }
+            histories = next
+        }
+        arrange()
+    }
+
+    private func arrange() {
+        let me = getuid()
+        let query = search.trimmingCharacters(in: .whitespaces)
+        let filtered = rows.filter { r in
+            switch scope {
+            case .all: break
+            case .mine: if r.main.uid != me { return false }
+            case .others: if r.main.uid == me { return false }
+            }
+            if query.isEmpty { return true }
+            return r.name.localizedCaseInsensitiveContains(query)
+                || r.procs.contains { $0.name.localizedCaseInsensitiveContains(query) || "\($0.pid)" == query }
+        }
+        visible = Grouping.sort(filtered, by: sort, descending: descending)
+        let kept = selection.intersection(visible.map(\.id))
+        if kept != selection { selection = kept }
+    }
+
+    func setSort(_ metric: Metric, descending: Bool? = nil) {
+        sort = metric
+        self.descending = descending ?? (metric != .name && metric != .user && metric != .pid)
+        arrange()
+    }
+
+    var selectedRows: [Row] { visible.filter { selection.contains($0.id) } }
+
+    func top(_ metric: Metric, _ count: Int) -> [Row] {
+        Array(Grouping.sort(Grouping.rows(snapshot.procs, grouped: true), by: metric, descending: true).prefix(count))
+    }
+
+    func proc(_ pid: Int32) -> ProcInfo? { snapshot.procs.first { $0.pid == pid } }
+
+    // MARK: Stopping
+
+    /// Polite stop: the app may ask to save. Forced stop takes the app with all its helpers.
+    func stop(_ targets: [Row], force: Bool) {
+        guard !targets.isEmpty else { return }
+        if let why = targets.lazy.compactMap({ $0.procs.lazy.compactMap(Killer.forbidden).first }).first { return say(why) }
+        let warnings = Array(Set(targets.flatMap { $0.procs.compactMap(Killer.warning) })).sorted()
+        let run = { [weak self] in self?.perform(targets, force: force) }
+        guard force || !warnings.isEmpty || targets.count > 1 else { return run()! }
+        let what = targets.count == 1 ? "«\(targets[0].name)»" : "выбранное: \(targets.count)"
+        let count = targets.reduce(0) { $0 + $1.procs.count }
+        var text = warnings
+        if force { text.insert("Несохранённые данные пропадут." + (count > targets.count ? " Процессов: \(count)." : ""), at: 0) }
+        let alert = NSAlert()
+        alert.messageText = (force ? "Убить " : "Завершить ") + what + "?"
+        alert.informativeText = text.joined(separator: "\n\n")
+        alert.addButton(withTitle: force ? "Убить" : "Завершить").hasDestructiveAction = true
+        alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+        if let w = keyWindow(), w.isVisible { alert.beginSheetModal(for: w) { if $0 == .alertFirstButtonReturn { run() } } }
+        else {
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn { run() }
+        }
+    }
+
+    func stop(_ p: ProcInfo, force: Bool) {
+        stop([Row(id: p.id, name: p.name, main: p, procs: [p], isGroup: false)], force: force)
+    }
+
+    private func perform(_ targets: [Row], force: Bool) {
+        var list: [ProcInfo] = []
+        for row in targets {
+            if force {
+                // The main process goes first, otherwise it restarts its helpers.
+                list += [row.main] + row.procs.filter { $0.id != row.main.id }
+            } else if row.isGroup, Killer.isAlive(row.main), let app = NSRunningApplication(processIdentifier: row.main.pid), app.terminate() {
+                watch([row.main], name: row.name)
+            } else {
+                list.append(row.main)
+            }
+        }
+        if !list.isEmpty { send(force ? .kill : .terminate, list, name: targets.count == 1 ? targets[0].name : "Процессы") }
+    }
+
+    func send(_ signal: Signal, _ procs: [ProcInfo], name: String) {
+        var needAdmin: [ProcInfo] = []
+        var sent: [ProcInfo] = []
+        for p in procs {
+            do {
+                try Killer.send(signal, to: p)
+                sent.append(p)
+            } catch KillError.needsAdmin {
+                needAdmin.append(p)
+            } catch KillError.gone {
+                continue
+            } catch KillError.forbidden(let why) {
+                say(why)
+            } catch {
+                say("Не получилось: \(error)")
+            }
+        }
+        let stops = signal == .kill || signal == .terminate
+        if needAdmin.isEmpty {
+            if stops { watch(sent, name: name) } else { refresh() }
+            return
+        }
+        Task {
+            let admin = needAdmin
+            let result = await Task.detached { Result { try Killer.sendAsAdmin(signal, to: admin) } }.value
+            switch result {
+            case .success: if stops { watch(sent + admin, name: name) }
+            case .failure(KillError.cancelled): say("Отменено")
+            case .failure(KillError.gone): say("\(name): процесс уже завершён")
+            case .failure(KillError.failed(let why)): say("Не получилось: \(why)")
+            case .failure(let error): say("Не получилось: \(error)")
+            }
+        }
+    }
+
+    /// Says "stopped" only after the processes are really gone.
+    private func watch(_ procs: [ProcInfo], name: String) {
+        Task {
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(250))
+                if !procs.contains(where: Killer.isAlive) {
+                    say("\(name): завершено")
+                    return refresh()
+                }
+            }
+            say("\(name) не закрывается. Возможно, ждёт сохранения, или нажмите «Убить».")
+        }
+    }
+
+    func refresh() { wake() }
+
+    func say(_ text: String) {
+        message = text
+        messageTask?.cancel()
+        messageTask = Task {
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { message = nil }
+        }
+    }
+}
+
+@MainActor
+enum Icons {
+    private static var cache: [String: NSImage] = [:]
+    static func forget() { cache = [:] }
+    static func icon(_ p: ProcInfo) -> NSImage {
+        let key = p.appPath ?? ""
+        if let i = cache[key] { return i }
+        let image = p.appPath.map(small)
+            ?? NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)!
+        cache[key] = image
+        return image
+    }
+
+    /// The system's icon carries sizes up to 1024 points; only a small copy is kept.
+    private static func small(_ path: String) -> NSImage {
+        let full = NSWorkspace.shared.icon(forFile: path)
+        let size = NSSize(width: 36, height: 36)
+        let copy = NSImage(size: size)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 72, pixelsHigh: 72, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                         isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return full }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        full.draw(in: NSRect(origin: .zero, size: size))
+        NSGraphicsContext.restoreGraphicsState()
+        copy.addRepresentation(rep)
+        return copy
+    }
+}
+
+extension Metric {
+    var title: String {
+        switch self {
+        case .name: "Процесс"
+        case .cpu: "Процессор"
+        case .memory: "Память"
+        case .gpu: "GPU"
+        case .disk: "Диск"
+        case .network: "Сеть"
+        case .watts: "Энергия"
+        case .threads: "Потоки"
+        case .pid: "PID"
+        case .user: "Владелец"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .cpu: "100% — одно полностью занятое ядро, поэтому бывает больше 100%"
+        case .memory: "Для чужих и системных процессов это приблизительное значение"
+        case .gpu: "Доля времени, когда видеоядро работало на этот процесс"
+        case .disk: "Чтение и запись. Для системных процессов macOS этого не сообщает"
+        case .network: "Приём и отправка"
+        case .watts: "Мощность, которую процесс берёт у процессора"
+        default: title
+        }
+    }
+
+    var color: NSColor {
+        switch self {
+        case .cpu: .systemBlue
+        case .memory: .systemPurple
+        case .gpu: .systemGreen
+        case .disk: .systemOrange
+        case .network: .systemTeal
+        case .watts: .systemRed
+        default: .secondaryLabelColor
+        }
+    }
+
+    func text(_ row: Row) -> String {
+        switch self {
+        case .name: row.name
+        case .cpu: row.cpu < 0.05 ? "0" : Format.percent(row.cpu)
+        case .memory: Format.bytes(Double(row.memory))
+        case .gpu: row.gpu < 0.05 ? "–" : Format.percent(row.gpu)
+        case .disk: row.disk < 1 ? "–" : Format.rate(row.disk)
+        case .network: row.network < 1 ? "–" : Format.rate(row.network)
+        case .watts: row.watts < 0.005 ? "–" : Format.watts(row.watts)
+        case .threads: row.threads == 0 ? "–" : "\(row.threads)"
+        case .pid: "\(row.main.pid)"
+        case .user: row.main.user
+        }
+    }
+}

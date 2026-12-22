@@ -1,0 +1,226 @@
+import AppKit
+import HogCore
+import SwiftUI
+
+/// The boar in the menu bar. macOS itself plays the frames, so running costs the app nothing;
+/// when the Mac is quiet he sleeps and nothing moves at all.
+@MainActor
+final class StatusItem: NSObject, NSPopoverDelegate {
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let boar = CALayer()
+    private let meter = CpuMeter()
+    private var timer: Timer?
+    private var popover: NSPopover?
+    private var shown = ""
+    private let store: Store
+
+    init(_ store: Store) {
+        self.store = store
+        super.init()
+        let button = item.button!
+        button.image = Boar.blank
+        button.imagePosition = .imageLeading
+        button.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        button.target = self
+        button.action = #selector(toggle)
+        button.wantsLayer = true
+        boar.contentsGravity = .resizeAspect
+        button.layer?.addSublayer(boar)
+        _ = meter.read()
+        tick()
+        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        // Lets macOS join the wake-up with others.
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    func remove() {
+        timer?.invalidate()
+        NSStatusBar.system.removeStatusItem(item)
+    }
+
+    private func tick() {
+        guard let button = item.button else { return }
+        let cpu = meter.read().total
+        let title = " " + Format.percent(cpu, digits: 0)
+        if button.title != title { button.title = title }
+        let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let hot = store.isHot
+        let pace = cpu < 8 ? 0 : (cpu < 25 ? 1 : (cpu < 50 ? 2 : (cpu < 75 ? 3 : 4)))
+        let state = "\(pace) \(hot) \(dark)"
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let rect = button.cell.flatMap { ($0 as? NSButtonCell)?.imageRect(forBounds: button.bounds) } ?? .zero
+        if boar.frame != rect { boar.frame = rect }
+        if state != shown {
+            shown = state
+            let scale = button.window?.backingScaleFactor ?? 2
+            boar.contentsScale = scale
+            boar.removeAllAnimations()
+            let color = dark ? NSColor.white : NSColor.black
+            if pace == 0 {
+                boar.contents = Boar.frame(.sleeping, color, scale)
+            } else {
+                let frames = (0..<4).map { Boar.frame(.running(step: $0, hot: hot), color, scale) }
+                boar.contents = frames[0]
+                let run = CAKeyframeAnimation(keyPath: "contents")
+                run.values = frames + [frames[0]]
+                run.calculationMode = .discrete
+                run.duration = [1, 1.2, 0.8, 0.52, 0.34][pace]
+                run.repeatCount = .infinity
+                run.isRemovedOnCompletion = false
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { boar.add(run, forKey: "run") }
+            }
+            button.setAccessibilityLabel("Hogwatch, процессор")
+        }
+        CATransaction.commit()
+    }
+
+    @objc private func toggle() {
+        if let popover { return popover.close() }
+        let p = NSPopover()
+        p.behavior = .transient
+        p.delegate = self
+        p.contentViewController = NSHostingController(rootView: MenuPanel(store: store))
+        popover = p
+        store.popoverOpen = true
+        p.show(relativeTo: item.button!.bounds, of: item.button!, preferredEdge: .minY)
+        p.contentViewController?.view.window?.makeKey()
+    }
+
+    // The panel is thrown away: kept hidden it would hold memory and be redrawn.
+    func popoverDidClose(_ notification: Notification) {
+        popover?.contentViewController = nil
+        popover = nil
+        store.popoverOpen = false
+    }
+
+    func closePanel() { popover?.close() }
+}
+
+/// Drawn by code, 22 by 16 points.
+enum Boar {
+    enum Pose { case sleeping, running(step: Int, hot: Bool) }
+
+    static let blank: NSImage = {
+        let i = NSImage(size: NSSize(width: 24, height: 16), flipped: false) { _ in true }
+        return i
+    }()
+
+    static func frame(_ pose: Pose, _ color: NSColor, _ scale: CGFloat) -> CGImage {
+        let w = Int(24 * scale), h = Int(16 * scale)
+        let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.scaleBy(x: scale, y: scale)
+        c.setFillColor(color.cgColor)
+        c.setStrokeColor(color.cgColor)
+        c.setLineCap(.round)
+        func line(_ a: CGPoint, _ b: CGPoint, _ width: CGFloat) {
+            c.setLineWidth(width)
+            c.move(to: a)
+            c.addLine(to: b)
+            c.strokePath()
+        }
+        func triangle(_ a: CGPoint, _ b: CGPoint, _ d: CGPoint) {
+            c.move(to: a)
+            c.addLine(to: b)
+            c.addLine(to: d)
+            c.closePath()
+            c.fillPath()
+        }
+        switch pose {
+        case .sleeping:
+            c.fillEllipse(in: CGRect(x: 2, y: 1, width: 14, height: 8))
+            c.fillEllipse(in: CGRect(x: 12, y: 1, width: 7, height: 6))
+            c.fill(CGRect(x: 17, y: 1.6, width: 3.4, height: 3))
+            triangle(CGPoint(x: 13, y: 6), CGPoint(x: 16.5, y: 6.4), CGPoint(x: 13.6, y: 9.4))
+            // Two "z" above the head.
+            for (x, y, s) in [(18.0, 8.5, 2.4), (20.6, 12.0, 2.8)] {
+                c.setLineWidth(1)
+                c.move(to: CGPoint(x: x, y: y + s))
+                c.addLine(to: CGPoint(x: x + s, y: y + s))
+                c.addLine(to: CGPoint(x: x, y: y))
+                c.addLine(to: CGPoint(x: x + s, y: y))
+                c.strokePath()
+            }
+        case .running(let step, let hot):
+            let up: CGFloat = step % 2 == 0 ? 0 : 0.9
+            c.fillEllipse(in: CGRect(x: 3, y: 4.5 + up, width: 13.5, height: 7.6))
+            c.fillEllipse(in: CGRect(x: 12, y: 4.5 + up, width: 7.4, height: 6.6))
+            c.fill(CGRect(x: 17.5, y: 5 + up, width: 3.6, height: 3.2))
+            triangle(CGPoint(x: 12.6, y: 9.8 + up), CGPoint(x: 16.4, y: 10.2 + up), CGPoint(x: 13.4, y: 14 + up))
+            line(CGPoint(x: 3.4, y: 9 + up), CGPoint(x: 1.2, y: 11 + up), 1.1)
+            // Legs swing: together, apart, together, crossed.
+            let swing: [CGFloat] = [0, 2.6, 0, -2.6]
+            let d = swing[step]
+            for (x, s) in [(5.8, d), (8.0, -d), (12.2, d), (14.2, -d)] {
+                line(CGPoint(x: x, y: 5.6 + up), CGPoint(x: x + s, y: 1.2 + (abs(s) > 1 ? 0.8 : 0)), 1.9)
+            }
+            if hot {
+                c.setFillColor(NSColor.systemCyan.cgColor)
+                c.fillEllipse(in: CGRect(x: 19.6 - CGFloat(step % 2), y: 11.6 - CGFloat(step) * 0.6, width: 2.4, height: 3.2))
+            }
+        }
+        // The eye is a hole.
+        c.setBlendMode(.clear)
+        if case .running = pose { c.fillEllipse(in: CGRect(x: 15.6, y: 8 + (step(pose) % 2 == 0 ? 0 : 0.9), width: 1.4, height: 1.4)) }
+        return c.makeImage()!
+    }
+
+    private static func step(_ pose: Pose) -> Int { if case .running(let s, _) = pose { s } else { 0 } }
+}
+
+struct MenuPanel: View {
+    @ObservedObject var store: Store
+    @State private var metric = Metric.cpu
+
+    var body: some View {
+        let s = store.snapshot.system
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                stat("CPU", Format.percent(s.cpu, digits: 0))
+                stat("Память", Format.percent(s.memory.usedShare * 100, digits: 0))
+                stat("GPU", s.gpu.map { Format.percent($0, digits: 0) } ?? "–")
+                if let t = s.cpuTemp { stat("Нагрев", Format.celsius(t)) }
+            }
+            Picker("Показать", selection: $metric) {
+                Text("Процессор").tag(Metric.cpu)
+                Text("Память").tag(Metric.memory)
+                Text("Энергия").tag(Metric.watts)
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            ForEach(store.top(metric, 6)) { row in
+                HStack(spacing: 8) {
+                    Image(nsImage: Icons.icon(row.main)).resizable().scaledToFit().frame(width: 18, height: 18)
+                    Text(row.name).lineLimit(1)
+                    Spacer()
+                    Text(metric.text(row)).monospacedDigit().foregroundStyle(.secondary)
+                    KillButton(name: row.name) { store.stop([row], force: true) }
+                }
+            }
+            Divider()
+            HStack {
+                Button("Открыть Hogwatch") { store.openWindow() }
+                Spacer()
+                if store.frozen.isEmpty {
+                    Button("Освободить Mac") { store.freeMac() }.disabled(store.freeList.isEmpty)
+                        .help(store.freeList.isEmpty ? "Сначала выберите программы в разделе «Освободить»" : "Заморозить программы из вашего списка")
+                } else {
+                    Button("Вернуть всё") { store.unfreeze(store.frozen) }
+                }
+                Button("Выйти") { NSApp.terminate(nil) }
+            }
+        }
+        .padding(12)
+        .frame(width: 380)
+    }
+
+    private func stat(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

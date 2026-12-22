@@ -1,0 +1,70 @@
+name: hogwatch
+
+# Tests, build, weight and pictures of the screens.
+on:
+  push:
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hogwatch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with: {persist-credentials: false}
+      - run: swift build --build-tests 2>&1 | tail -60; exit ${PIPESTATUS[0]}
+      - run: swift test --skip-build 2>&1 | tail -80; exit ${PIPESTATUS[0]}
+      - run: ./build.sh
+      - name: Pictures of the screens
+        run: |
+          mkdir -p dist/shots
+          yes > /dev/null & (cd /tmp && python3 -m http.server 8123 >/dev/null 2>&1 &)
+          shot() { # name, then arguments of the app
+            name=$1; shift
+            open -n dist/Hogwatch.app --args "$@"
+            sleep 14
+            screencapture -x dist/shots/$name.png
+            ps -axo pcpu,rss,comm | grep '[H]ogwatch.app' || echo "NOT RUNNING"
+            pkill -x Hogwatch; sleep 1
+          }
+          # What it weighs: in the menu bar only, then with the window open.
+          weigh() {
+            pid=$(pgrep -x Hogwatch); t1=$(ps -o time= -p $pid); sleep 60; t2=$(ps -o time= -p $pid)
+            echo "WEIGHT $1: cpu time $t1 -> $t2 in 60 s; $(footprint $pid 2>/dev/null | grep -i 'footprint:' | head -1)"
+          }
+          open -n dist/Hogwatch.app --args -hidden YES -noHistory YES; sleep 15; weigh "menu bar"
+          screencapture -x dist/shots/menubar.png; open dist/Hogwatch.app; sleep 10; weigh "window open"
+          osascript -e 'tell application "System Events" to keystroke "w" using command down' || true; sleep 15; weigh "window closed again"
+          pkill -x Hogwatch; sleep 1
+          for look in system cargo orbit paper dots console; do
+            shot $look -look $look -preselect 2 -tab processes
+          done
+          shot history -look orbit -tab history
+          shot free -look paper -tab free
+          shot settings -look console -tab settings -fnSwitch YES
+          shot system-tab -look dots -tab system
+          shot settings-cargo -look cargo -tab settings
+          pkill -x yes || true
+      # Cloud sessions can read logs but not artifacts, so the results are printed as well.
+      - name: Results as text
+        if: always()
+        run: |
+          mkdir -p dist/small
+          for f in dist/shots/*.png; do sips -s format jpeg -s formatOptions 70 "$f" --out "dist/small/$(basename "$f" .png).jpg" >/dev/null; done
+          cp dist/Hogwatch.zip dist/small/ || true
+          for f in dist/small/*; do echo "FILE $(basename "$f") $(shasum -a 256 "$f" | cut -d' ' -f1)"; base64 -b 4000 -i "$f"; echo "END"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: hogwatch
+          path: |
+            dist/Hogwatch.zip
+            dist/shots
+          retention-days: 7
