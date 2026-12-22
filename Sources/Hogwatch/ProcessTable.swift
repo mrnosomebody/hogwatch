@@ -97,7 +97,7 @@ struct ProcessTable: NSViewRepresentable {
             for column in table.tableColumns {
                 let metric = Metric(rawValue: column.identifier.rawValue)!
                 let cell = look.custom ? HeaderCell(textCell: metric.title) : NSTableHeaderCell(textCell: metric.title)
-                (cell as? HeaderCell)?.look = look
+                (cell as? HeaderCell)?.lookID = look.id
                 cell.alignment = metric == .name || metric == .user ? .left : .right
                 column.headerCell = cell
             }
@@ -345,14 +345,16 @@ final class LookRow: NSTableRowView {
 }
 
 final class HeaderCell: NSTableHeaderCell {
-    var look = Look.named(.system)
+    /// Only plain values here: AppKit copies cells byte by byte, and a copy would release colours it never retained.
+    var lookID = LookID.system
+    /// One sign, so short a string holds no memory of its own either.
     var arrow = ""
 
     override func draw(withFrame frame: NSRect, in view: NSView) {
         let style = NSMutableParagraphStyle()
         style.alignment = alignment
         style.lineBreakMode = .byTruncatingTail
-        let on = !arrow.isEmpty
+        let on = !arrow.isEmpty, look = Look.named(lookID)
         let text = NSAttributedString(string: on ? "\(stringValue) \(arrow)" : stringValue, attributes: [
             .font: NSFont.ui(11, on ? .bold : .medium),
             .foregroundColor: on ? look.onTable.main : look.onTable.dim, .paragraphStyle: style,

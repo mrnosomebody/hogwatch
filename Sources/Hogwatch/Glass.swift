@@ -22,7 +22,6 @@ struct GlassBackdrop: View {
                 ball(dark ? 0xF07AA8 : 0xFF9FB6, dark ? 0x6E1F4E : 0xFFE0D6, h * 0.55).position(x: w * 0.97, y: h * 0.62)
                 ball(dark ? 0x4F7BFF : 0x8FB2FF, dark ? 0x18287A : 0xDDE6FF, h * 0.5).position(x: w * 0.06, y: h * 0.75)
             }
-            .drawingGroup()
         }
         .accessibilityHidden(true)
     }
