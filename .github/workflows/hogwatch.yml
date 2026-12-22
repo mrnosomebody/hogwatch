@@ -51,7 +51,7 @@ jobs:
           # Something to find: a program on two cores, a server whose terminal is gone, a ban on sleep.
           printf '#include <pthread.h>\nstatic void *f(void *a) { for (volatile long i = 0;; i++); }\nint main(void) { pthread_t t; pthread_create(&t, 0, f, 0); f(0); }\n' > /tmp/render.c
           clang -O0 -o /tmp/render /tmp/render.c; /tmp/render &
-          mkdir -p ~/shop; (cd ~/shop && python3 -m http.server 3000 >/dev/null 2>&1 &); caffeinate -i &
+          mkdir -p ~/shop; (cd ~/shop; python3 -m http.server 3000 </dev/null >/dev/null 2>&1 &); caffeinate -i >/dev/null 2>&1 &
           wait=170 shot now -look system -tab now -noAge YES
           for look in cargo orbit paper dots console; do shot now-$look -look $look -tab now -noAge YES; done
           pkill -x render || true
@@ -60,7 +60,7 @@ jobs:
           shot free -look paper -tab free
           shot ports -look console -tab ports
           shot system-tab -look dots -tab system
-          pkill -x yes || true
+          pkill -x yes || true; pkill -x caffeinate || true; pkill -f "http.server 3000" || true
       # Cloud sessions can read logs but not artifacts, so the results are printed as well.
       - name: Results as text
         if: always()

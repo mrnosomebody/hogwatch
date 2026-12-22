@@ -467,7 +467,7 @@ final class LeftoverTests: XCTestCase {
     /// The real thing: an orphan with a port is found, and closed together with its child.
     func testFindsAndStopsRealOrphan() throws {
         let port = 38211
-        _ = Shell.run("/bin/sh", ["-c", "(cd /private/tmp && /usr/bin/python3 -m http.server \(port) --bind 127.0.0.1 >/dev/null 2>&1 &)"])
+        _ = Shell.run("/bin/sh", ["-c", "cd /private/tmp; /usr/bin/python3 -m http.server \(port) --bind 127.0.0.1 </dev/null >/dev/null 2>&1 &"])
         let sampler = Sampler()
         var mine: Leftover?
         for _ in 0..<40 where mine == nil {
