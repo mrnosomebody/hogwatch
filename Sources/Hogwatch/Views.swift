@@ -158,7 +158,7 @@ struct Inspector: View {
                     Image(nsImage: Icons.icon(p)).resizable().scaledToFit().frame(width: 36, height: 36)
                     VStack(alignment: .leading) {
                         Text(row.name).font(.headline).lineLimit(2)
-                        Text(row.procs.count > 1 ? "процессов: \(row.procs.count)" : "PID \(p.pid)").font(.caption).dim()
+                        Text(row.procs.count > 1 ? "процессов: \(String(row.procs.count))" : "PID \(String(p.pid))").font(.caption).dim()
                     }
                 }
                 chart("Процессор", Format.percent(row.cpu), history.cpu, .cpu)
@@ -274,7 +274,7 @@ struct SystemView: View {
                             VStack(spacing: 4) {
                                 GeometryReader { g in
                                     ZStack(alignment: .bottom) {
-                                        RoundedRectangle(cornerRadius: min(4, look.corner)).fill(.primary.opacity(0.12))
+                                        RoundedRectangle(cornerRadius: min(4, look.corner)).fill(look.onPanel.main.ui.opacity(0.12))
                                         RoundedRectangle(cornerRadius: min(4, look.corner)).fill(tone(.cpu)).frame(height: max(2, g.size.height * v / 100))
                                     }
                                 }
@@ -350,7 +350,7 @@ struct SystemView: View {
 
     @ViewBuilder private func memory(_ m: MemoryInfo) -> some View {
         let shades: [Color] = look.custom
-            ? [tone(.memory), tone(.memory).opacity(0.7), tone(.memory).opacity(0.45), .primary.opacity(0.35), .primary.opacity(0.14)]
+            ? [tone(.memory), tone(.memory).opacity(0.7), tone(.memory).opacity(0.45), look.onPanel.main.ui.opacity(0.35), look.onPanel.main.ui.opacity(0.14)]
             : [.purple, .indigo, .pink, .gray, .gray.opacity(0.3)]
         let parts: [(String, UInt64, Color)] = [
             ("Программы", m.app, shades[0]), ("Система", m.wired, shades[1]), ("Сжатая", m.compressed, shades[2]), ("Кэш файлов", m.cached, shades[3]), ("Свободно", m.free, shades[4]),

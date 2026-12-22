@@ -32,7 +32,7 @@ struct HistoryView: View {
                         Text(from.formatted(date: .omitted, time: .shortened))
                         Spacer()
                         legend("Процессор", tone(.cpu), dashed: false)
-                        legend("Память", .primary.opacity(0.7), dashed: true)
+                        legend("Память", look.onPanel.main.ui.opacity(0.7), dashed: true)
                         Spacer()
                         Text(to.formatted(date: .omitted, time: .shortened))
                     }
@@ -65,7 +65,7 @@ struct HistoryView: View {
                     var grid = Path()
                     grid.move(to: CGPoint(x: 0, y: size.height * (1 - part) + 0.5))
                     grid.addLine(to: CGPoint(x: size.width, y: size.height * (1 - part) + 0.5))
-                    context.stroke(grid, with: .color(.primary.opacity(0.1)), lineWidth: 1)
+                    context.stroke(grid, with: .color(look.onPanel.main.ui.opacity(0.1)), lineWidth: 1)
                 }
                 var memory = Path()
                 var pen = false
@@ -82,7 +82,7 @@ struct HistoryView: View {
                     if pen { memory.addLine(to: at) } else { memory.move(to: at) }
                     pen = true
                 }
-                context.stroke(memory, with: .color(.primary.opacity(0.7)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                context.stroke(memory, with: .color(look.onPanel.main.ui.opacity(0.7)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
                 let x = size.width * time.timeIntervalSince(from) / to.timeIntervalSince(from)
                 var mark = Path()
                 mark.move(to: CGPoint(x: x, y: 0))
