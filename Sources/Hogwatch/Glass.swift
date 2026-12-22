@@ -34,24 +34,29 @@ struct GlassPiece: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content
-            .background(LinearGradient(colors: fill, startPoint: .top, endPoint: .bottom), in: shape)
-            .overlay(shape.strokeBorder(LinearGradient(colors: edge, startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false))
+        if kind == .sheet {
+            // Plain colours are drawn by the system from a few numbers; a gradient the size of the table is a picture of megabytes.
+            content.background(.white.opacity(0.06), in: shape).overlay(shape.strokeBorder(.white.opacity(0.15), lineWidth: 1).allowsHitTesting(false))
+        } else {
+            content
+                .background(LinearGradient(colors: fill, startPoint: .top, endPoint: .bottom), in: shape)
+                .overlay(shape.strokeBorder(LinearGradient(colors: edge, startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false))
+        }
     }
 
     private var fill: [Color] {
         switch kind {
-        case .sheet: [.white.opacity(0.08), .white.opacity(0.045)]
+        case .sheet: []
         case .control: [.black.opacity(0.1), .white.opacity(0.09)]
         case .chosen: [.white.opacity(0.16), .white.opacity(0.26)]
         case .danger: [rgb(0xA8474B).opacity(0.75), rgb(0xBF5A5C).opacity(0.85)]
         }
     }
 
-    /// Light comes from above: a raised sheet catches it on the upper edge, a pressed control on the lower one.
+    /// Light comes from above, and a pressed control catches it on the lower edge.
     private var edge: [Color] {
         switch kind {
-        case .sheet: [.white.opacity(0.24), .white.opacity(0.07), .white.opacity(0.1)]
+        case .sheet: []
         case .control: [.black.opacity(0.25), .white.opacity(0.12), .white.opacity(0.42)]
         case .chosen: [.white.opacity(0.18), .white.opacity(0.2), .white.opacity(0.6)]
         case .danger: [.black.opacity(0.2), .white.opacity(0.1), .white.opacity(0.4)]
@@ -86,9 +91,9 @@ final class GlassPanel: NSPanel, NSWindowDelegate {
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         collectionBehavior = [.transient, .fullScreenAuxiliary, .moveToActiveSpace]
-        let size = NSHostingView(rootView: view.fixedSize()).fittingSize
         // The size goes one way, from the contents to the window, and after the layout: both ways at once could loop.
         let host = NSHostingView(rootView: view.fixedSize().onSize { [weak self] in self?.fit($0) }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+        let size = host.fittingSize
         host.sizingOptions = []
         contentView = Self.glass(host)
         delegate = self
