@@ -59,6 +59,10 @@ jobs:
           shot settings -look console -tab settings
           shot history -look console -tab history
           shot free -look system -tab free
+          for i in 1 2 3; do mkdir -p ~/work/site$i/node_modules/x ~/Library/Caches/Homebrew; echo '{}' > ~/work/site$i/package.json; mkfile 9${i}m ~/work/site$i/node_modules/x/a; done
+          mkfile 120m ~/Library/Caches/Homebrew/hog-test
+          wait=100 shot disk -look console -tab disk -junkNow YES
+          rm -rf ~/work/site1 ~/work/site2 ~/work/site3 ~/Library/Caches/Homebrew/hog-test
           shot ports -look console -tab ports
           shot system-tab -look dots -tab system
           pkill -x yes || true; pkill -x caffeinate || true; pkill -f "http.server 3000" || true

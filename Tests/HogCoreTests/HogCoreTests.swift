@@ -633,3 +633,99 @@ final class ExplainTests: XCTestCase {
         XCTAssertGreaterThan(m.memory(), 1)
     }
 }
+
+final class StorageTests: XCTestCase {
+    private var home = ""
+
+    override func setUpWithError() throws {
+        home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("hog-home-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(atPath: home) }
+
+    private func make(_ path: String, megabytes: Int = 0) throws {
+        let full = home + "/" + path
+        try FileManager.default.createDirectory(atPath: (full as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: max(1, megabytes << 20)).write(to: URL(fileURLWithPath: full))
+    }
+
+    func testFindsOnlyWhatComesBack() throws {
+        try make("code/shop/package.json")
+        try make("code/shop/node_modules/a/big", megabytes: 60)
+        try make("code/live/package.json")
+        try make("code/live/node_modules/a/big", megabytes: 60)
+        try make("code/tiny/package.json")
+        try make("code/tiny/node_modules/a", megabytes: 1)
+        // No package.json: nothing proves that it can be made again.
+        try make("photos/node_modules/big", megabytes: 60)
+        try make("photos/target/big", megabytes: 60)
+        try FileManager.default.createSymbolicLink(atPath: home + "/link", withDestinationPath: home + "/code")
+        let s = Storage.projects(home: home, folders: [home + "/code/live/src"])
+        XCTAssertEqual(Set(s.items.map(\.title)), ["shop: node_modules", "live: node_modules"])
+        XCTAssertNil(s.items.first { $0.title.hasPrefix("shop") }?.busy)
+        XCTAssertNotNil(s.items.first { $0.title.hasPrefix("live") }?.busy)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(s.items.first).bytes, 60 << 20)
+    }
+
+    func testRemovesOnlyWhatItMay() throws {
+        try make("code/shop/package.json")
+        try make("code/shop/node_modules/a")
+        try make("code/shop/src/a")
+        try make("photos/node_modules/a")
+        try make("Library/Developer/Xcode/DerivedData/Shop-abc/a")
+        try make(".npm/_cacache/a")
+        try FileManager.default.createDirectory(atPath: home + "/x", withIntermediateDirectories: true)
+        try make("x/package.json")
+        try FileManager.default.createSymbolicLink(atPath: home + "/x/node_modules", withDestinationPath: home + "/photos")
+        for p in ["code/shop/node_modules", "Library/Developer/Xcode/DerivedData/Shop-abc", ".npm/_cacache"] { XCTAssertTrue(Storage.mayRemove(home + "/" + p, home: home), p) }
+        for p in ["code/shop/src", "code/shop", "photos/node_modules", "photos", "x/node_modules", ".npm", "Library/Developer/Xcode/DerivedData", "Library", "code/shop/node_modules/../src", "missing/node_modules"] {
+            XCTAssertFalse(Storage.mayRemove(home + "/" + p, home: home), p)
+        }
+        XCTAssertFalse(Storage.mayRemove("/usr/local", home: home))
+        let junk = Junk(kind: .folder, id: home + "/code/shop/node_modules", title: "", detail: "", bytes: 1)
+        XCTAssertNil(Storage.remove(junk, toTrash: false, engine: nil, home: home))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: junk.id))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home + "/code/shop/src/a"))
+        XCTAssertNotNil(Storage.remove(junk, toTrash: false, engine: nil, home: home), "already gone")
+    }
+
+    func testCaches() throws {
+        try make("Library/Developer/Xcode/DerivedData/My-Shop-abcdef/a", megabytes: 60)
+        try make(".npm/_cacache/a", megabytes: 70)
+        let s = Storage.caches(home: home)
+        XCTAssertEqual(s.items.map(\.title), ["npm", "Сборки Xcode: My-Shop"])
+    }
+
+    func testSimulators() {
+        let now = ISO8601DateFormatter().date(from: "2026-12-22T00:00:00Z")!
+        func device(_ n: Int, _ rest: String) -> String { "{\"udid\":\"0F1E2D3C-0000-4000-8000-00000000000\(n)\",\"name\":\"d\(n)\",\"dataPathSize\":900000000,\(rest)}" }
+        let json = "{\"devices\":{\"r\":[" + [
+            device(1, "\"state\":\"Shutdown\",\"isAvailable\":true,\"lastBootedAt\":\"2026-12-20T00:00:00Z\""),
+            device(2, "\"state\":\"Shutdown\",\"isAvailable\":true,\"lastBootedAt\":\"2026-08-20T00:00:00Z\""),
+            device(3, "\"state\":\"Shutdown\",\"isAvailable\":false,\"lastBootedAt\":\"2026-12-20T00:00:00Z\""),
+            device(4, "\"state\":\"Booted\",\"isAvailable\":true"),
+        ].joined(separator: ",") + "]}}"
+        XCTAssertEqual(Set(Storage.parseDevices(Data(json.utf8), now: now).map(\.title)), ["d2", "d3"])
+        let runtime = "{\"0F1E2D3C-0000-4000-8000-000000000001\":{\"deletable\":true,\"sizeBytes\":8000000000,\"version\":\"26.1\",\"runtimeIdentifier\":\"com.apple.CoreSimulator.SimRuntime.iOS-26-1\"}}"
+        let id = "com.apple.CoreSimulator.SimRuntime.iOS-26-1"
+        XCTAssertEqual(Storage.parseRuntimes(Data(runtime.utf8), booted: []).first?.title, "iOS 26.1")
+        XCTAssertNil(Storage.parseRuntimes(Data(runtime.utf8), booted: []).first?.busy)
+        XCTAssertNotNil(Storage.parseRuntimes(Data(runtime.utf8), booted: [id]).first?.busy)
+        XCTAssertNotNil(Storage.parseRuntimes(Data(runtime.utf8), booted: nil).first?.busy)
+        XCTAssertEqual(Storage.booted(Data(json.utf8)), ["r"])
+    }
+
+    func testDockerSpace() throws {
+        let json = "{\"Images\":[{\"Containers\":0,\"Size\":1000,\"SharedSize\":300},{\"Containers\":2,\"Size\":5000,\"SharedSize\":0}],\"BuildCache\":[{\"Size\":50,\"InUse\":false,\"Shared\":false},{\"Size\":70,\"InUse\":true}]}"
+        let u = try XCTUnwrap(Docker.parseDiskUse(Data(json.utf8)))
+        XCTAssertEqual(u.images, 700)
+        XCTAssertEqual(u.cache, 50)
+    }
+
+    func testRealSimctlAnswers() {
+        let s = Storage.simulators()
+        print("LIVE simulators: \(s.items.count), \(Format.bytes(Double(s.bytes), base: 1000)), first: \(s.items.first?.title ?? "none")")
+        XCTAssertFalse(Simctl.run(["runtime", "list", "-j"]).out.isEmpty)
+    }
+}

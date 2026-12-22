@@ -75,12 +75,12 @@ public enum Parsing {
 
 public enum Shell {
     /// Runs a system tool and returns its output; it is stopped after `timeout`.
-    public static func run(_ tool: String, _ args: [String], timeout: TimeInterval = 10) -> (status: Int32, out: String, err: String) {
+    public static func run(_ tool: String, _ args: [String], timeout: TimeInterval = 10, extra: [String: String] = [:]) -> (status: Int32, out: String, err: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = args
         // Fixed language: otherwise numbers and dates follow the user's region.
-        p.environment = ["LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()]
+        p.environment = ["LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()].merging(extra) { $1 }
         let out = Pipe(), err = Pipe()
         p.standardOutput = out
         p.standardError = err

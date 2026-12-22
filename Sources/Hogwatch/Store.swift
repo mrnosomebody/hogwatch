@@ -3,7 +3,7 @@ import HogCore
 import SwiftUI
 import UserNotifications
 
-enum Tab: String, CaseIterable { case now, processes, history, system, ports, free, settings }
+enum Tab: String, CaseIterable { case now, processes, history, system, disk, ports, free, settings }
 enum Scope: String, CaseIterable { case all, mine, others }
 
 struct History {
@@ -50,6 +50,10 @@ final class Store: ObservableObject {
     /// The first look around is done, so silence means that all is well.
     @Published private(set) var lookedAround = false
     @Published private(set) var cleaning = false
+    /// Found on the disk; nil before the first look.
+    @Published private(set) var junk: [JunkSection]?
+    @Published private(set) var junkStep: String?
+    @Published var junkChosen: Set<String> = []
     @Published private(set) var sort = Metric.cpu
     @Published private(set) var descending = true
 
@@ -260,6 +264,80 @@ final class Store: ObservableObject {
         ask("Убрать всё из списка?", list.map(\.name).joined(separator: "\n"), button: "Убрать", run)
     }
 
+    // MARK: Disk
+
+    /// Runs only when asked: walking the folders takes a minute.
+    func lookForJunk() {
+        guard junkStep == nil else { return }
+        junkStep = "Смотрю кэши инструментов"
+        junk = junk ?? []
+        let procs = snapshot.procs
+        Task {
+            var found: [JunkSection] = []
+            func add(_ s: JunkSection?, next: String?) {
+                if let s, !s.items.isEmpty { found.append(s) }
+                junk = found.sorted { $0.bytes > $1.bytes }
+                junkStep = next
+            }
+            add(await Task.detached(priority: .utility) { Storage.caches(running: procs) }.value, next: "Смотрю симуляторы")
+            add(await Task.detached(priority: .utility) { Storage.simulators() }.value, next: "Смотрю Docker")
+            add(await Task.detached(priority: .utility) { () -> JunkSection? in
+                procs.contains(where: Docker.isEngine) ? Storage.docker(Docker(socket: Docker.findSocket())) : nil
+            }.value, next: "Ищу библиотеки в проектах")
+            add(await Task.detached(priority: .utility) {
+                Storage.projects(folders: Set(procs.filter { $0.uid == getuid() }.map { Sampler.folder($0.pid) }))
+            }.value, next: nil)
+            junkChosen.formIntersection(found.flatMap(\.items).map(\.id))
+        }
+    }
+
+    var chosenJunk: [Junk] { (junk ?? []).flatMap(\.items).filter { junkChosen.contains($0.id) && $0.busy == nil } }
+
+    func removeJunk() {
+        let list = chosenJunk
+        guard !list.isEmpty, junkStep == nil else { return }
+        let folders = list.contains { $0.kind == .folder }, others = list.contains { $0.kind != .folder }
+        let alert = NSAlert()
+        alert.messageText = "Убрать \(Format.bytes(Double(list.reduce(0) { $0 + $1.bytes }), base: 1000))?"
+        var text = list.prefix(12).map { "• \($0.title), \(Format.bytes(Double($0.bytes), base: 1000))" }
+        if list.count > 12 { text.append("и ещё \(list.count - 12)") }
+        if folders { text.append("\nПапки из Корзины можно вернуть, но место освободится, только когда вы её очистите.") }
+        if others { text.append("\nСимуляторы и образы Docker удаляются сразу, вернуть их нельзя.") }
+        alert.informativeText = text.joined(separator: "\n")
+        if folders { alert.addButton(withTitle: others ? "Папки в Корзину, остальное удалить" : "В Корзину") }
+        alert.addButton(withTitle: folders ? "Удалить всё насовсем" : "Удалить насовсем").hasDestructiveAction = true
+        alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+        let answer: (NSApplication.ModalResponse) -> Void = { [weak self] r in
+            let last: NSApplication.ModalResponse = folders ? .alertThirdButtonReturn : .alertSecondButtonReturn
+            guard r != last, r == .alertFirstButtonReturn || r == .alertSecondButtonReturn else { return }
+            self?.remove(list, toTrash: folders && r == .alertFirstButtonReturn)
+        }
+        if let w = keyWindow(), w.isVisible { alert.beginSheetModal(for: w, completionHandler: answer) } else { answer(alert.runModal()) }
+    }
+
+    private func remove(_ list: [Junk], toTrash: Bool) {
+        junkStep = "Убираю"
+        Task {
+            let failed = await Task.detached(priority: .utility) { () -> [String: String] in
+                let engine = list.contains { $0.kind == .dockerImages || $0.kind == .dockerCache } ? Docker(socket: Docker.findSocket()) : nil
+                var failed: [String: String] = [:]
+                for j in list { if let why = Storage.remove(j, toTrash: toTrash, engine: engine) { failed[j.id] = why } }
+                return failed
+            }.value
+            let gone = Set(list.map(\.id)).subtracting(failed.keys)
+            let freed = Format.bytes(Double(list.filter { gone.contains($0.id) }.reduce(0) { $0 + $1.bytes }), base: 1000)
+            junk = junk?.map { s in
+                var s = s
+                s.items.removeAll { gone.contains($0.id) }
+                return s
+            }.filter { !$0.items.isEmpty }
+            junkChosen.subtract(gone)
+            junkStep = nil
+            if let bad = list.first(where: { failed[$0.id] != nil }) { say("«\(bad.title)» убрать не получилось: \(failed[bad.id]!)") }
+            else { say(toTrash ? "Убрано \(freed). Место освободится, когда очистите Корзину." : "Освобождено около \(freed)") }
+        }
+    }
+
     // MARK: Containers
 
     /// Only with the table on the screen and an engine running, and at its own pace: the engine must not be kept awake for nothing.
@@ -327,6 +405,8 @@ final class Store: ObservableObject {
         ports = []
         containers = nil
         docker = nil
+        junk = nil
+        junkChosen = []
         findings = []
         totals = nil
         scan = Scan()

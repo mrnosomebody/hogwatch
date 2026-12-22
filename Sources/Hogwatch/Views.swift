@@ -13,6 +13,7 @@ struct RootView: View {
             case .processes: ProcessesView(store: store)
             case .history: HistoryView(store: store)
             case .system: SystemView(store: store)
+            case .disk: DiskView(store: store)
             case .ports: PortsView(store: store)
             case .free: FreeView(store: store)
             case .settings: SettingsView(store: store)
@@ -47,7 +48,7 @@ struct Header: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Segments(label: "Раздел", options: [(Tab.now, "Сейчас"), (.processes, "Процессы"), (.history, "История"), (.system, "Система"), (.ports, "Порты"), (.free, "Освободить"), (.settings, "Настройки")],
+            Segments(label: "Раздел", options: [(Tab.now, "Сейчас"), (.processes, "Процессы"), (.history, "История"), (.system, "Система"), (.disk, "Диск"), (.ports, "Порты"), (.free, "Освободить"), (.settings, "Настройки")],
                      value: Binding(get: { store.tab }, set: { store.tab = $0 }), large: true)
             Spacer()
             Menu {

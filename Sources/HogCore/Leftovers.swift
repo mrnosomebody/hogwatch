@@ -134,7 +134,7 @@ public enum Leftovers {
         for l in list {
             if case .simulator(let udid) = l.kind {
                 guard Killer.isAlive(l.procs[0]) else { continue }
-                _ = Shell.run("/usr/bin/xcrun", ["simctl", "shutdown", udid], timeout: 60)
+                Simctl.run(["shutdown", udid])
                 asked.append(l.procs[0])
             } else {
                 for p in l.procs where (try? Killer.send(.terminate, to: p)) != nil { asked.append(p) }

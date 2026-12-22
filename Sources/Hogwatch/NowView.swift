@@ -107,7 +107,8 @@ private struct FindingCard: View {
             else if finding.leftovers.count > 1 { ActionButton(title: "Убрать все", small: true) { store.clean(finding.leftovers) } }
         case .disk:
             ActionButton(title: "Что занимает место", small: true) {
-                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
+                store.tab = .disk
+                store.lookForJunk()
             }
         case .memory, .heat: EmptyView()
         }
