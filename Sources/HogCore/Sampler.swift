@@ -135,6 +135,12 @@ public final class Sampler: @unchecked Sendable {
         return String(cString: buf).components(separatedBy: "\n")
     }
 
+    /// Folder a process works in, empty when it belongs to another user.
+    public static func folder(_ pid: Int32) -> String {
+        var buf = [CChar](repeating: 0, count: 4096)
+        return cs_cwd(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
+    }
+
     private static func path(_ pid: Int32) -> String {
         var buf = [CChar](repeating: 0, count: 4096)
         return cs_path(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""

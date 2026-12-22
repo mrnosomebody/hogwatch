@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.mainMenu = menu()
         UNUserNotificationCenter.current().delegate = self
-        store.openWindow = { [weak self] in self?.openWindow() }
+        store.openWindow = { [weak self] in self?.openWindow(.now) }
         store.onMenuBarChange = { [weak self] in self?.showStatus() }
         store.keyWindow = { [weak self] in self?.window }
         showStatus()
@@ -31,8 +31,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         }
     }
 
-    func openWindow() {
+    /// A new window starts with the answer, an open one stays where it is unless asked.
+    func openWindow(_ tab: Tab? = nil) {
         status?.closePanel()
+        if let tab = tab ?? (window == nil ? Tab.now : nil), tab != store.tab { store.tab = tab }
         NSApp.setActivationPolicy(.regular)
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
@@ -123,8 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     }
 
     @objc private func openSettings() {
-        store.tab = .settings
-        openWindow()
+        openWindow(.settings)
     }
     @objc private func endSelected() { store.stop(store.selectedRows, force: false) }
     @objc private func killSelected() { store.stop(store.selectedRows, force: true) }
