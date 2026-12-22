@@ -1,4 +1,5 @@
 #include "csys.h"
+#include <stdatomic.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <dlfcn.h>
@@ -140,6 +141,23 @@ int32_t cs_responsible(int32_t pid) {
     return r > 0 ? r : pid;
 }
 
+// Only real adapters: a VPN's traffic would otherwise be counted twice. Asking for a name walks all the interfaces,
+// so the answer is kept by number. The menu bar and the sampler ask from different threads, hence the atomics.
+static bool real_adapter(unsigned index) {
+    static _Atomic unsigned char known[256];
+    static _Atomic unsigned calls;
+    // Numbers may be given again after an adapter is unplugged.
+    if (atomic_fetch_add(&calls, 1) % 4096 == 4095) for (int i = 0; i < 256; i++) atomic_store(&known[i], 0);
+    unsigned char k = index < 256 ? atomic_load(&known[index]) : 0;
+    if (k == 0) {
+        char name[IF_NAMESIZE] = {0};
+        if (!if_indextoname(index, name)) return false;
+        k = !strncmp(name, "en", 2) || !strncmp(name, "pdp_ip", 6) ? 1 : 2;
+        if (index < 256) atomic_store(&known[index], k);
+    }
+    return k == 1;
+}
+
 bool cs_net_total(uint64_t *in, uint64_t *out) {
     int mib[6] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
     size_t len = 0;
@@ -157,9 +175,7 @@ bool cs_net_total(uint64_t *in, uint64_t *out) {
         if (h->ifm_msglen == 0) break;
         if (h->ifm_type == RTM_IFINFO2) {
             struct if_msghdr2 *m = (struct if_msghdr2 *)p;
-            char name[IF_NAMESIZE] = {0};
-            // Only real adapters: a VPN's traffic would otherwise be counted twice.
-            if (if_indextoname(m->ifm_index, name) && (!strncmp(name, "en", 2) || !strncmp(name, "pdp_ip", 6))) {
+            if (real_adapter(m->ifm_index)) {
                 *in += m->ifm_data.ifi_ibytes;
                 *out += m->ifm_data.ifi_obytes;
             }
