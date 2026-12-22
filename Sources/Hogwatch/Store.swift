@@ -710,7 +710,8 @@ enum Icons {
     static func icon(_ p: ProcInfo) -> NSImage {
         let key = p.appPath ?? ""
         if let i = cache[key] { return i }
-        let image = p.appPath.map(small)
+        // Newer Xcode may keep the simulator elsewhere, and a blank sheet of paper says nothing.
+        let image = p.appPath.map { FileManager.default.fileExists(atPath: $0) ? small($0) : NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)! }
             ?? NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)!
         cache[key] = image
         return image

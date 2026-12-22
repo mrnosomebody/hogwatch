@@ -285,7 +285,7 @@ struct KillButton: View {
     let name: String
     let action: () -> Void
     var body: some View {
-        Button(action: action) { Image(systemName: "xmark.circle.fill").dim().imageScale(.large) }
+        Button(action: action) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).dim().frame(width: 20, height: 20).contentShape(.rect) }
             .buttonStyle(.plain)
             .help("Убить «\(name)»")
             .accessibilityLabel("Убить \(name)")

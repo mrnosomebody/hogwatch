@@ -262,14 +262,8 @@ struct MenuPanel: View {
     @ObservedObject var store: Store
     @State private var metric = Metric.cpu
 
-    private var look: Look {
-        var look = Look.named(store.lookID)
-        look.onGlass = true
-        return look
-    }
-
     var body: some View {
-        let look = look
+        let look = Look.named(store.lookID)
         VStack(alignment: .leading, spacing: 10) {
             Segments(label: "Что показать", options: [(false, "Обзор"), (true, "Сеть")], value: $store.panelNet)
             if store.panelNet { NetPanel(store: store) } else { overview }
@@ -283,13 +277,13 @@ struct MenuPanel: View {
         .tint(look.custom ? look.accent.ui : nil)
         .environment(\.look, look)
         .background {
-            // The system's panel is glass of its own, painted looks cover it together with the arrow.
-            if look.dark == true { WindowBackground().environment(\.look, look).padding(-20) }
+            // Painted looks cover the system's back together with the arrow; the glass panel has its blur already.
+            if look.id == .glass { Graphite() } else if look.dark == true { WindowBackground().environment(\.look, look).padding(-20) }
         }
     }
 
     private var overview: some View {
-        let s = store.snapshot.system
+        let s = store.snapshot.system, look = Look.named(store.lookID)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 stat("CPU", Format.percent(s.cpu, digits: 0))
@@ -312,7 +306,7 @@ struct MenuPanel: View {
                         Image(systemName: "chevron.right").font(.ui(10.5)).dim()
                     }
                     .padding(8).contentShape(.rect)
-                    .background(.orange.opacity(0.12), in: .rect(cornerRadius: 8))
+                    .background(.orange.opacity(0.14), in: .rect(cornerRadius: look.id == .glass ? 14 : 8))
                 }
                 .buttonStyle(.plain)
             } else if store.lookedAround {

@@ -1,87 +1,61 @@
 import AppKit
 import SwiftUI
 
-/// The look "Стекло": clear pieces with a bright edge over a coloured backdrop, so that there is something to bend.
-/// Nothing here moves by itself: a still picture costs nothing between updates.
-struct GlassBackdrop: View {
-    @Environment(\.colorScheme) private var scheme
+/// The look "Стекло": dense frosted glass in graphite, thin light edges and no colour but the warnings.
+/// The blur is the system's own, made outside the app, so it adds neither memory nor work here.
+struct Frost: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView { Self.view() }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 
+    static func view() -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .hudWindow
+        v.blendingMode = .behindWindow
+        v.state = .active
+        v.appearance = NSAppearance(named: .darkAqua)
+        return v
+    }
+}
+
+/// Graphite over the blur: dense enough for the text to be read over any desktop.
+struct Graphite: View {
     var body: some View {
-        let dark = scheme == .dark
-        GeometryReader { g in
-            let w = g.size.width, h = g.size.height
-            ZStack {
-                LinearGradient(colors: dark ? [rgb(0x1B1838), rgb(0x0E1A33), rgb(0x0A2A33)] : [rgb(0xD9CDF3), rgb(0xE9DCE9), rgb(0xBFD9F5)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                glow(dark ? 0x5B3DF0 : 0xA18BFF, dark ? 0.75 : 0.8, w * 0.75).position(x: w * 0.12, y: h * 0.1)
-                glow(dark ? 0xD9467A : 0xFFB3A0, dark ? 0.5 : 0.85, w * 0.6).position(x: w * 0.82, y: h * 0.02)
-                glow(dark ? 0x0FA3C7 : 0x74D3F2, dark ? 0.6 : 0.8, w * 0.8).position(x: w * 0.9, y: h * 0.85)
-                glow(dark ? 0x2A55E5 : 0xF7A8D8, dark ? 0.6 : 0.6, w * 0.6).position(x: w * 0.25, y: h * 0.95)
-                // Balls with an edge: the bend of the glass is seen on them.
-                ball(dark ? 0x8A6CFF : 0x9E86FF, dark ? 0x3A1FB0 : 0xD7CBFF, h * 0.42).position(x: w * 0.3, y: h * 0.13)
-                ball(dark ? 0x35C6E8 : 0x5CC4F0, dark ? 0x0B4F78 : 0xC9EEFF, h * 0.3).position(x: w * 0.71, y: h * 0.24)
-                ball(dark ? 0xF07AA8 : 0xFF9FB6, dark ? 0x6E1F4E : 0xFFE0D6, h * 0.55).position(x: w * 0.97, y: h * 0.62)
-                ball(dark ? 0x4F7BFF : 0x8FB2FF, dark ? 0x18287A : 0xDDE6FF, h * 0.5).position(x: w * 0.06, y: h * 0.75)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func glow(_ color: UInt32, _ alpha: Double, _ size: CGFloat) -> some View {
-        Circle().fill(RadialGradient(colors: [rgb(color).opacity(alpha), rgb(color).opacity(0)], center: .center, startRadius: 0, endRadius: size / 2)).frame(width: size, height: size)
-    }
-
-    private func ball(_ a: UInt32, _ b: UInt32, _ size: CGFloat) -> some View {
-        Circle().fill(LinearGradient(colors: [rgb(b), rgb(a)], startPoint: .topLeading, endPoint: .bottomTrailing)).frame(width: size, height: size).opacity(0.75)
+        LinearGradient(colors: [rgb(0x5B636C), rgb(0x434A53), rgb(0x363C45)], startPoint: .top, endPoint: .bottom).opacity(0.72)
     }
 }
 
 private func rgb(_ v: UInt32) -> Color { Color(.sRGB, red: Double(v >> 16 & 255) / 255, green: Double(v >> 8 & 255) / 255, blue: Double(v & 255) / 255) }
 
-/// One piece of clear glass. On macOS 26 the system bends what is behind it; the light on the edge is ours in every version.
+/// One piece of glass: a sheet that holds things, or a control pressed out of it.
 struct GlassPiece: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
-    let radius: CGFloat
-    var tint: Color?
-    /// False on top of other glass: the light stays, the bending is left to the piece below.
-    var bends = true
-    var lifted = true
+    enum Kind { case sheet, control, chosen, danger }
+    var radius: CGFloat = 20
+    var kind = Kind.sheet
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous), dark = scheme == .dark
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content
-            .background {
-                ZStack {
-                    if let tint { shape.fill(LinearGradient(colors: [tint.opacity(0.75), tint], startPoint: .top, endPoint: .bottom)) }
-                    // A thin veil keeps the text readable, brighter where the light falls.
-                    shape.fill(LinearGradient(colors: [.white.opacity(dark ? 0.16 : 0.5), .white.opacity(dark ? 0.04 : 0.2), .white.opacity(dark ? 0.09 : 0.34)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .opacity(tint == nil ? 1 : 0.5)
-                    // Thickness: light gathers inside the upper edge, shade inside the lower one.
-                    shape.strokeBorder(.white.opacity(dark ? 0.35 : 0.9), lineWidth: 3).blur(radius: 2.5).offset(x: 1, y: 1.5).mask(shape)
-                    shape.strokeBorder(.black.opacity(dark ? 0.4 : 0.12), lineWidth: 3).blur(radius: 3).offset(x: -1, y: -1.5).mask(shape)
-                }
-            }
-            .modifier(Bend(shape: shape, on: bends))
-            .overlay {
-                shape.strokeBorder(AngularGradient(stops: [
-                    .init(color: .white.opacity(0.25), location: 0), .init(color: .white.opacity(dark ? 0.55 : 0.9), location: 0.12), .init(color: .white.opacity(0.2), location: 0.3),
-                    .init(color: .white.opacity(dark ? 0.8 : 1), location: 0.6), .init(color: .white.opacity(dark ? 0.6 : 1), location: 0.72), .init(color: .white.opacity(0.25), location: 1),
-                ], center: .center), lineWidth: 1.2).allowsHitTesting(false)
-            }
-            .background {
-                if lifted { shape.stroke(.black.opacity(dark ? 0.6 : 0.28), lineWidth: 3).blur(radius: 7).offset(y: 5) }
-            }
+            .background(LinearGradient(colors: fill, startPoint: .top, endPoint: .bottom), in: shape)
+            .overlay(shape.strokeBorder(LinearGradient(colors: edge, startPoint: .top, endPoint: .bottom), lineWidth: 1).allowsHitTesting(false))
     }
-}
 
-private struct Bend: ViewModifier {
-    let shape: RoundedRectangle
-    let on: Bool
-    @ViewBuilder func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if on, #available(macOS 26, *) { content.glassEffect(.clear, in: shape) } else { content }
-        #else
-        content
-        #endif
+    private var fill: [Color] {
+        switch kind {
+        case .sheet: [.white.opacity(0.08), .white.opacity(0.045)]
+        case .control: [.black.opacity(0.1), .white.opacity(0.09)]
+        case .chosen: [.white.opacity(0.16), .white.opacity(0.26)]
+        case .danger: [rgb(0xA8474B).opacity(0.75), rgb(0xBF5A5C).opacity(0.85)]
+        }
+    }
+
+    /// Light comes from above: a raised sheet catches it on the upper edge, a pressed control on the lower one.
+    private var edge: [Color] {
+        switch kind {
+        case .sheet: [.white.opacity(0.24), .white.opacity(0.07), .white.opacity(0.1)]
+        case .control: [.black.opacity(0.25), .white.opacity(0.12), .white.opacity(0.42)]
+        case .chosen: [.white.opacity(0.18), .white.opacity(0.2), .white.opacity(0.6)]
+        case .danger: [.black.opacity(0.2), .white.opacity(0.1), .white.opacity(0.4)]
+        }
     }
 }
 
@@ -93,8 +67,8 @@ private extension View {
     }
 }
 
-/// The panel of the menu bar in the look "Стекло". A popover of the system has a matte back that can't be taken off,
-/// so this is a window of its own, all of clear glass.
+/// The panel of the menu bar in the look "Стекло". A popover of the system brings its own back and arrow,
+/// so this is a window of its own, all of one sheet of glass.
 @MainActor
 final class GlassPanel: NSPanel, NSWindowDelegate {
     private var top = NSPoint.zero
@@ -125,23 +99,20 @@ final class GlassPanel: NSPanel, NSWindowDelegate {
     }
 
     private static func glass(_ host: NSView) -> NSView {
-        #if compiler(>=6.2)
-        if #available(macOS 26, *) {
-            let g = NSGlassEffectView()
-            g.style = .clear
-            g.cornerRadius = 26
-            // Clear glass over a bright desktop leaves the text unreadable, a little of the theme's colour helps.
-            g.tintColor = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .black.withAlphaComponent(0.35) : .white.withAlphaComponent(0.4) }
-            g.contentView = host
-            return g
+        let v = Frost.view(), r: CGFloat = 22
+        // The blur is made outside the app, so rounding the layer does not cut it, a mask does.
+        let mask = NSImage(size: NSSize(width: r * 2 + 1, height: r * 2 + 1), flipped: false) { rect in
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
         }
-        #endif
-        let v = NSVisualEffectView()
-        v.material = .hudWindow
-        v.state = .active
+        mask.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        mask.resizingMode = .stretch
+        v.maskImage = mask
         v.wantsLayer = true
-        v.layer?.cornerRadius = 26
+        v.layer?.cornerRadius = r
         v.layer?.masksToBounds = true
+        v.layer?.borderWidth = 1
+        v.layer?.borderColor = NSColor.white.withAlphaComponent(0.2).cgColor
         host.translatesAutoresizingMaskIntoConstraints = false
         v.addSubview(host)
         NSLayoutConstraint.activate([host.topAnchor.constraint(equalTo: v.topAnchor), host.bottomAnchor.constraint(equalTo: v.bottomAnchor),

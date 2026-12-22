@@ -19,11 +19,6 @@ private func hex(_ v: UInt32, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: alpha)
 }
 
-/// One colour for the light theme and one for the dark.
-private func pair(_ light: NSColor, _ dark: NSColor) -> NSColor {
-    NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light }
-}
-
 /// Text on a surface: main, secondary, faint.
 struct Ink {
     let main, dim, faint: NSColor
@@ -50,8 +45,6 @@ struct Look {
     var corner: CGFloat = 10
     /// The table sits in its own rounded sheet instead of touching the window's edges.
     var floatingTable = false
-    /// Inside something that is glass already: glass on glass turns to mud.
-    var onGlass = false
     /// Download and upload.
     var down: NSColor = .systemBlue
     var up: NSColor = .systemOrange
@@ -69,7 +62,9 @@ struct Look {
     /// Bar behind a number of the table and lines of the charts.
     func bar(_ metric: Metric) -> NSColor {
         switch id {
-        case .system, .glass: metric.color
+        case .system: metric.color
+        // One calm colour, slightly warmer for what is worth a look.
+        case .glass: metric == .cpu || metric == .watts ? hex(0xE3A77C) : hex(0xC9D3DD)
         case .console: metric == .cpu ? hex(0xE8636B) : (metric == .memory ? hex(0xE9A94B) : hex(0x4CC38A))
         default: accent
         }
@@ -80,12 +75,12 @@ struct Look {
         case .system:
             return Look(id: .system)
         case .glass:
-            let second = pair(hex(0x3A3554), hex(0xC9C6DD)), ink = Ink(main: pair(hex(0x17142B), .white), dim: second, faint: second.withAlphaComponent(0.7))
-            return Look(id: .glass, onWindow: ink, onPanel: ink, onTable: ink, line: pair(hex(0x3A3554, 0.2), hex(0xFFFFFF, 0.2)),
-                        accent: pair(hex(0x5A48E8), hex(0x8C7BFF)), onAccent: .white, danger: hex(0xE5484D), table: .clear, stripe: pair(hex(0xFFFFFF, 0.22), hex(0xFFFFFF, 0.05)),
+            let ink = Ink(main: hex(0xF4F6F8), dim: hex(0xC3C9D0), faint: hex(0x949CA6))
+            return Look(id: .glass, dark: true, onWindow: ink, onPanel: ink, onTable: ink, panel: hex(0xFFFFFF, 0.07), line: hex(0xFFFFFF, 0.14),
+                        accent: hex(0xE9EDF1), onAccent: hex(0x2C3138), danger: hex(0xBF5A5C), table: .clear, stripe: hex(0xFFFFFF, 0.035),
                         // Rows pass under the header, so it is nearly opaque.
-                        header: pair(hex(0xEFEAF8, 0.96), hex(0x2A2748, 0.96)), selection: pair(hex(0x5A48E8, 0.85), hex(0x7564F0, 0.85)), onSelection: .white,
-                        corner: 20, floatingTable: true)
+                        header: hex(0x4C535C, 0.97), selection: hex(0xFFFFFF, 0.2), onSelection: .white,
+                        corner: 18, floatingTable: true, down: hex(0xF4F6F8), up: hex(0xE3A77C))
         case .dots:
             let ink = Ink(main: hex(0xF2F0ED), dim: hex(0xA39F9A), faint: hex(0x6E6B68))
             return Look(id: .dots, dark: true, onWindow: Ink(main: hex(0xFBF5EE), dim: hex(0xDDD0C3), faint: hex(0xA39F9A)), onPanel: ink, onTable: ink,
@@ -158,7 +153,7 @@ struct WindowBackground: View {
     var body: some View {
         switch look.id {
         case .system: Color(nsColor: .windowBackgroundColor)
-        case .glass: GlassBackdrop()
+        case .glass: Frost().overlay(Graphite())
         case .dots: LinearGradient(colors: [hex(0x8A6244).ui, hex(0x3A2D25).ui, hex(0x191817).ui], startPoint: .topLeading, endPoint: .bottomTrailing)
         case .console: LinearGradient(colors: [hex(0x857A74).ui, hex(0x625954).ui], startPoint: .top, endPoint: .bottom)
         }
@@ -178,8 +173,8 @@ struct Surface: ViewModifier {
                 .background(.quaternary.opacity(0.4), in: shape)
                 .overlay(shape.strokeBorder(look.accent.ui.opacity(active ? 0.8 : 0), lineWidth: 1.5))
         case .glass:
-            content.modifier(GlassPiece(radius: look.corner, bends: !look.onGlass, lifted: !look.onGlass))
-                .overlay(shape.strokeBorder(look.accent.ui.opacity(active ? 0.85 : 0), lineWidth: 2))
+            content.modifier(GlassPiece(radius: look.corner))
+                .overlay(shape.strokeBorder(look.accent.ui.opacity(active ? 0.7 : 0), lineWidth: 1.5))
         case .dots:
             content.ink(look.onPanel).background(look.panel.ui, in: shape)
                 .overlay(shape.strokeBorder(active ? look.accent.ui : Color.white.opacity(0.07), lineWidth: active ? 1.5 : 1))
@@ -235,7 +230,7 @@ private struct ButtonFace: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: look.id == .dots ? 20 : min(look.corner, 8))
         if look.id == .glass {
-            content.modifier(GlassPiece(radius: 20, tint: danger ? look.danger.ui : nil, bends: false, lifted: false))
+            content.modifier(GlassPiece(kind: danger ? .danger : .control))
         } else if danger {
             content.background(look.danger.ui, in: shape)
         } else {
@@ -287,20 +282,21 @@ struct Segments<T: Hashable>: View {
     private var chosen: (fill: Color, text: Color) {
         switch look.id {
         case .dots: (look.onPanel.main.ui, look.panel.ui)
+        case .glass: (.clear, look.onPanel.main.ui)
         case .console: (hex(0xF7F3F0).ui, hex(0x2B2725).ui)
         default: (look.accent.ui, look.onAccent.ui)
         }
     }
 }
 
-/// The chosen one is a lens of coloured glass.
+/// In glass the chosen one is a lighter piece.
 private struct Chosen: ViewModifier {
     @Environment(\.look) private var look
     let on: Bool
     let fill: Color
     let radius: CGFloat
     func body(content: Content) -> some View {
-        if look.id == .glass, on { content.modifier(GlassPiece(radius: radius, tint: fill, bends: false, lifted: false)) }
+        if look.id == .glass, on { content.modifier(GlassPiece(radius: radius, kind: .chosen)) }
         else { content.background(on ? fill : .clear, in: RoundedRectangle(cornerRadius: radius)) }
     }
 }
@@ -309,7 +305,7 @@ private struct Tray: ViewModifier {
     @Environment(\.look) private var look
     let radius: CGFloat
     func body(content: Content) -> some View {
-        if look.id == .glass { content.modifier(GlassPiece(radius: radius, bends: !look.onGlass, lifted: !look.onGlass)) } else { content }
+        if look.id == .glass { content.modifier(GlassPiece(radius: radius, kind: .control)) } else { content }
     }
 }
 
@@ -327,7 +323,7 @@ struct SearchField: View {
                 TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(ink.dim.ui)).textFieldStyle(.plain).font(look.font(12))
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            if look.id == .glass { field.modifier(GlassPiece(radius: 20)) } else {
+            if look.id == .glass { field.modifier(GlassPiece(kind: .control)) } else {
                 field.background(Color.black.opacity(look.dark == true ? 0.25 : 0.05), in: shape)
                     .overlay(shape.strokeBorder(ink.main.ui.opacity(0.25), lineWidth: 1))
             }
