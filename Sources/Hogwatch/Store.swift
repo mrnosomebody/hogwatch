@@ -82,6 +82,10 @@ final class Store: ObservableObject {
     var keyWindow: () -> NSWindow? = { nil }
     var popoverOpen = false { didSet { wake() } }
     private(set) var isHot = false
+    /// Filled by the menu bar, which is there all the time.
+    let net = NetLog()
+    /// The panel opens where the click was: on the boar or on the speeds.
+    @Published var panelNet = false
 
     /// The greediest program of each resource, for the cards.
     private(set) var leaders: [Metric: Row] = [:]

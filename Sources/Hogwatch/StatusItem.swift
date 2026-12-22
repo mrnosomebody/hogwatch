@@ -33,6 +33,16 @@ final class StatusItem: NSObject, NSPopoverDelegate {
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        // For pictures of the screens: "-panelNow net" opens the panel by itself.
+        if let wanted = UserDefaults.standard.string(forKey: "panelNow") {
+            Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    NSApp.activate(ignoringOtherApps: true)
+                    self?.store.panelNet = wanted == "net"
+                    self?.toggle()
+                }
+            }
+        }
     }
 
     func remove() {
@@ -45,7 +55,10 @@ final class StatusItem: NSObject, NSPopoverDelegate {
         let cpu = meter.read().total
         var columns = [("ЦП", Format.percent(cpu, digits: 0))]
         if store.menuMemory { columns.append(("ОЗУ", Format.percent(light.memory(), digits: 0))) }
-        let net = store.menuNetwork ? light.network() : nil
+        // Asked always, the panel shows the last day; the first answer has no speed yet.
+        let read = light.network()
+        if read.seconds > 0 { store.net.add(down: read.down, up: read.up, seconds: read.seconds) }
+        let net = store.menuNetwork ? read : nil
         let speed = net.map { ("↓ " + Format.shortRate($0.down), "↑ " + Format.shortRate($0.up)) }
         let text = columns.map { "\($0.0) \($0.1)" }.joined(separator: ", ") + (speed.map { ", \($0.0), \($0.1)" } ?? "")
         if text != written {
@@ -87,6 +100,10 @@ final class StatusItem: NSObject, NSPopoverDelegate {
 
     @objc private func toggle() {
         if let popover { return popover.close() }
+        if let button = item.button, let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown {
+            let speeds = store.menuNetwork ? Plate.net + (button.bounds.width - (button.image?.size.width ?? 0)) / 2 : 0
+            store.panelNet = speeds > 0 && button.convert(event.locationInWindow, from: nil).x > button.bounds.maxX - speeds
+        }
         let p = NSPopover()
         p.behavior = .transient
         p.delegate = self
@@ -110,9 +127,10 @@ final class StatusItem: NSObject, NSPopoverDelegate {
 /// Numbers to the right of the boar: a small caption above each, two speeds of the network one above the other.
 @MainActor
 enum Plate {
+    static let net: CGFloat = 56
     static func image(_ columns: [(String, String)], _ speed: (String, String)?) -> NSImage {
         // Widths are fixed, otherwise the neighbours in the menu bar would jump.
-        let column: CGFloat = 29, net: CGFloat = 56, start: CGFloat = 29
+        let column: CGFloat = 29, start: CGFloat = 29
         let size = NSSize(width: start + column * CGFloat(columns.count) + (speed == nil ? 0 : net), height: 20)
         let image = NSImage(size: size, flipped: false) { _ in
             func draw(_ text: String, _ font: NSFont, _ alpha: CGFloat, right: CGFloat? = nil, x: CGFloat = 0, y: CGFloat) {
@@ -207,9 +225,35 @@ struct MenuPanel: View {
     @ObservedObject var store: Store
     @State private var metric = Metric.cpu
 
+    private var look: Look {
+        var look = Look.named(store.lookID)
+        look.onGlass = true
+        return look
+    }
+
     var body: some View {
-        let s = store.snapshot.system
+        let look = look
         VStack(alignment: .leading, spacing: 10) {
+            Segments(label: "Что показать", options: [(false, "Обзор"), (true, "Сеть")], value: $store.panelNet)
+            if store.panelNet { NetPanel(store: store) } else { overview }
+            Divider()
+            footer
+        }
+        .font(.ui(12.5))
+        .padding(12)
+        .frame(width: 400)
+        .ink(look.onWindow)
+        .tint(look.custom ? look.accent.ui : nil)
+        .environment(\.look, look)
+        .background {
+            // The system's panel is glass of its own, painted looks cover it together with the arrow.
+            if look.dark == true { WindowBackground().environment(\.look, look).padding(-20) }
+        }
+    }
+
+    private var overview: some View {
+        let s = store.snapshot.system
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 stat("CPU", Format.percent(s.cpu, digits: 0))
                 stat("Память", Format.percent(s.memory.usedShare * 100, digits: 0))
@@ -227,57 +271,51 @@ struct MenuPanel: View {
                         Image(systemName: first.kind.symbol).foregroundStyle(.orange)
                         Text(first.title).fontWeight(.medium).multilineTextAlignment(.leading)
                         Spacer(minLength: 4)
-                        Text(store.findings.count > 1 ? "ещё \(store.findings.count - 1)" : "Подробнее").font(.ui(10.5)).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.ui(10.5)).foregroundStyle(.secondary)
+                        Text(store.findings.count > 1 ? "ещё \(store.findings.count - 1)" : "Подробнее").font(.ui(10.5)).dim()
+                        Image(systemName: "chevron.right").font(.ui(10.5)).dim()
                     }
                     .padding(8).contentShape(.rect)
                     .background(.orange.opacity(0.12), in: .rect(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
             } else if store.lookedAround {
-                Label("Всё спокойно", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                Label("Всё спокойно", systemImage: "checkmark.circle").dim()
             }
-            Picker("Показать", selection: $metric) {
-                Text("Процессор").tag(Metric.cpu)
-                Text("Память").tag(Metric.memory)
-                Text("Энергия").tag(Metric.watts)
-            }
-            .pickerStyle(.segmented).labelsHidden()
+            Segments(label: "Показать", options: [(Metric.cpu, "Процессор"), (.memory, "Память"), (.watts, "Энергия")], value: $metric)
             ForEach(store.top(metric, 6)) { row in
                 HStack(spacing: 8) {
                     Image(nsImage: Icons.icon(row.main)).resizable().scaledToFit().frame(width: 18, height: 18)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(row.name).font(.ui(12.5, .medium)).lineLimit(1)
-                        Text(store.about(row)).font(.ui(10)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(store.about(row)).font(.ui(10)).dim().lineLimit(1)
                     }
                     Spacer()
-                    Text(metric.text(row)).monospacedDigit().foregroundStyle(.secondary)
+                    Text(metric.text(row)).monospacedDigit().dim()
                     // The space stays, so that the numbers line up.
                     KillButton(name: row.name) { store.stop([row], force: true) }
                         .opacity(Killer.canFreeze(row.main) ? 1 : 0).disabled(!Killer.canFreeze(row.main))
                 }
             }
-            Divider()
-            HStack {
-                Button("Открыть Hogwatch") { store.openWindow() }
-                Spacer()
-                if store.frozen.isEmpty {
-                    Button("Освободить Mac") { store.freeMac() }.disabled(store.freeList.isEmpty)
-                        .help(store.freeList.isEmpty ? "Сначала выберите программы в разделе «Освободить»" : "Заморозить программы из вашего списка")
-                } else {
-                    Button("Вернуть всё") { store.unfreeze(store.frozen) }
-                }
-                Button("Выйти") { NSApp.terminate(nil) }
-            }
         }
-        .font(.ui(12.5))
-        .padding(12)
-        .frame(width: 400)
+    }
+
+    private var footer: some View {
+        HStack {
+            Button("Открыть Hogwatch") { store.openWindow() }
+            Spacer()
+            if store.frozen.isEmpty {
+                Button("Освободить Mac") { store.freeMac() }.disabled(store.freeList.isEmpty)
+                    .help(store.freeList.isEmpty ? "Сначала выберите программы в разделе «Освободить»" : "Заморозить программы из вашего списка")
+            } else {
+                Button("Вернуть всё") { store.unfreeze(store.frozen) }
+            }
+            Button("Выйти") { NSApp.terminate(nil) }
+        }
     }
 
     private func stat(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(title).font(.ui(10.5)).foregroundStyle(.secondary)
+            Text(title).font(.ui(10.5)).dim()
             Text(value).font(.digits(19)).monospacedDigit()
         }
         .frame(maxWidth: .infinity, alignment: .leading)

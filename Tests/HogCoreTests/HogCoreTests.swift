@@ -729,3 +729,38 @@ final class StorageTests: XCTestCase {
         XCTAssertFalse(Simctl.run(["runtime", "list", "-j"]).out.isEmpty)
     }
 }
+
+final class NetLogTests: XCTestCase {
+    func testDay() {
+        let log = NetLog(), end = Date(timeIntervalSince1970: 1_800_000_000), steps = 86400 * 2 / 3
+        for n in 0..<steps {
+            // One short burst twenty hours ago and one ten minutes ago.
+            let ago = Double(steps - 1 - n) * 3, burst = ago == 72000 ? 5000.0 : (ago == 600 ? 700 : 1)
+            log.add(down: burst, up: 2, seconds: 3, at: end.addingTimeInterval(-ago))
+        }
+        for span in NetLog.Span.allCases {
+            let p = log.points(span, now: end)
+            XCTAssertLessThanOrEqual(p.count, 121)
+            XCTAssertGreaterThan(p.count, 15)
+            XCTAssertGreaterThanOrEqual(p[0].at, end.addingTimeInterval(-Double(span.rawValue)))
+            XCTAssertEqual(p.map(\.at), p.map(\.at).sorted())
+        }
+        XCTAssertEqual(log.points(.day, now: end).map(\.down).max(), 5000)
+        XCTAssertEqual(log.points(.hour, now: end).map(\.down).max(), 700)
+        XCTAssertEqual(log.points(.five, now: end).map(\.down).max(), 1)
+        XCTAssertEqual(log.sent, Double(steps) * 6)
+        XCTAssertGreaterThan(log.points(.hour, now: end)[0].at.timeIntervalSince(end), -3600.1)
+        XCTAssertLessThan(log.points(.hour, now: end)[0].at.timeIntervalSince(end), -3500)
+    }
+
+    func testEmpty() { XCTAssertTrue(NetLog().points(.day).isEmpty) }
+
+    func testConnection() {
+        XCTAssertEqual(Connection.title("en0", "IEEE80211"), "Wi-Fi")
+        XCTAssertEqual(Connection.title("en7", "Ethernet"), "Кабель")
+        XCTAssertEqual(Connection.title("utun4", nil), "VPN")
+        let live = Connection.current()
+        print("LIVE connection: \(live?.title ?? "none"), address known: \(live?.address != nil)")
+        XCTAssertNotNil(live)
+    }
+}

@@ -45,14 +45,14 @@ public final class LightMeter {
     public func memory() -> Double { system.memory().usedShare * 100 }
 
     /// Bytes per second since the previous call.
-    public func network() -> (down: Double, up: Double) {
+    public func network() -> (down: Double, up: Double, seconds: Double) {
         var i: UInt64 = 0, o: UInt64 = 0
-        guard cs_net_total(&i, &o) else { return (0, 0) }
+        guard cs_net_total(&i, &o) else { return (0, 0, 0) }
         let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         defer { last = (i, o, now) }
-        guard let last, now > last.at else { return (0, 0) }
+        guard let last, now > last.at else { return (0, 0, 0) }
         let dt = Double(now - last.at) / 1e9
-        return (delta(i, last.i) / dt, delta(o, last.o) / dt)
+        return (delta(i, last.i) / dt, delta(o, last.o) / dt, dt)
     }
 }
 
