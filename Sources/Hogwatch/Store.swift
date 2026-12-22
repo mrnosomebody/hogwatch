@@ -39,6 +39,9 @@ final class Store: ObservableObject {
     @Published var message: String?
     @Published private(set) var frozen: [Frozen] = [] { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(frozen), forKey: "frozen") } }
     @Published private(set) var historyAt = Date()
+    /// nil: no engine is running or it doesn't answer.
+    @Published private(set) var containers: [Container]?
+    @Published private(set) var busyContainers: Set<String> = []
     /// Energy by program since Hogwatch started, watt-hours.
     @Published private(set) var energy: [(name: String, wh: Double)] = []
     @Published private(set) var sort = Metric.cpu
@@ -76,6 +79,10 @@ final class Store: ObservableObject {
     private let sampler = Sampler()
     private let watchdog = Watchdog()
     private let fn = FnSwitcher()
+    private let dockerQueue = DispatchQueue(label: "hogwatch.docker", qos: .utility)
+    private var docker: Docker?
+    private var dockerBusy = false
+    private var dockerAt = Date.distantPast
     private var joules: [String: Double] = [:]
     private var lastTick: Date?
     private var recordedAt = Date.distantPast
@@ -146,6 +153,7 @@ final class Store: ObservableObject {
         snapshot = snap
         if let newPorts, newPorts != ports { ports = newPorts }
         regroup(record: true)
+        lookIntoContainers()
         energy = joules.sorted { $0.value > $1.value }.prefix(6).map { ($0.key, $0.value / 3600) }
         ready = true
         // For pictures of the screens: "-preselect 2" selects the second row at launch.
@@ -176,6 +184,61 @@ final class Store: ObservableObject {
         for alert in watchdog.check(snap.procs, at: now) { notify(alert) }
     }
 
+    // MARK: Containers
+
+    /// Only with the table on the screen and an engine running, and at its own pace: the engine must not be kept awake for nothing.
+    private func lookIntoContainers() {
+        guard snapshot.procs.contains(where: Docker.isEngine) else {
+            docker = nil
+            if containers != nil { containers = nil }
+            return
+        }
+        guard tab == .processes, !dockerBusy, Date().timeIntervalSince(dockerAt) >= 3 else { return }
+        dockerBusy = true
+        dockerAt = Date()
+        let known = docker
+        dockerQueue.async { [weak self] in
+            let engine = known ?? Docker(socket: Docker.findSocket())
+            var list = engine.sample()
+            if known == nil, list != nil {
+                // A share needs two looks; the first answer should already have it.
+                Thread.sleep(forTimeInterval: 1)
+                list = engine.sample()
+            }
+            let result = list
+            Task { @MainActor in
+                guard let self else { return }
+                self.dockerBusy = false
+                // Forgotten when silent, so that the socket is looked for again.
+                self.docker = result == nil ? nil : engine
+                if self.onScreen, self.containers != result { self.containers = result }
+            }
+        }
+    }
+
+    /// Shown right in the row of OrbStack or Docker.
+    var culprit: String? {
+        guard let top = containers?.first, top.cpu >= 1 else { return nil }
+        return "\(top.name) \(Format.percent(top.cpu, digits: 0))"
+    }
+
+    func perform(_ action: Docker.Action, on c: Container) {
+        guard let engine = docker, busyContainers.insert(c.id).inserted else { return }
+        Task {
+            // Not on the queue of the samples: stopping may take ten seconds.
+            let result = await Task.detached { Result { try engine.perform(action, on: c) } }.value
+            busyContainers.remove(c.id)
+            switch result {
+            case .success: say(action == .stop ? "«\(c.name)» остановлен. Вернуть: docker start \(c.name)" : "«\(c.name)» перезапущен")
+            case .failure(KillError.gone): say("«\(c.name)» уже не работает")
+            case .failure(KillError.failed(let why)): say("«\(c.name)»: \(why)")
+            case .failure(let error): say("«\(c.name)»: \(error)")
+            }
+            dockerAt = .distantPast
+            wake()
+        }
+    }
+
     /// The window is gone: give back what only it needed.
     func leaveScreen() {
         series = [:]
@@ -183,6 +246,8 @@ final class Store: ObservableObject {
         rows = []
         visible = []
         ports = []
+        containers = nil
+        docker = nil
         snapshot = Snapshot()
         ready = false
         Icons.forget()

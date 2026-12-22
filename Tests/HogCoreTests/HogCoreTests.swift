@@ -328,3 +328,77 @@ final class WatchdogTests: XCTestCase {
         XCTAssertTrue(run { UInt64($0 % 2 == 0 ? 1000 : 4000) }.isEmpty)
     }
 }
+
+/// Against a small engine of our own that speaks the same language over a unix socket.
+final class DockerTests: XCTestCase {
+    private var path = "", fd: Int32 = -1
+    private var asked: [String] = []
+    private let lock = NSLock()
+
+    override func setUp() {
+        path = "/tmp/hog-\(getpid())-\(Int.random(in: 0..<100_000)).sock"
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var a = sockaddr_un()
+        a.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &a.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+        let bound = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        XCTAssertEqual(bound, 0)
+        listen(fd, 8)
+        let server = fd
+        let start = Date()
+        Thread.detachNewThread { [self] in
+            while true {
+                let c = accept(server, nil, nil)
+                if c < 0 { return }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                let n = max(0, recv(c, &buf, buf.count, 0))
+                let line = String(decoding: buf[0..<n], as: UTF8.self).components(separatedBy: " HTTP/")[0]
+                lock.withLock { asked.append(line) }
+                var status = "200 OK", body = "OK"
+                if line == "GET /containers/json" {
+                    body = #"[{"Id":"aa11","Names":["/web"],"Image":"nginx","State":"running","Labels":{"com.docker.compose.project":"shop"}},"#
+                        + #"{"Id":"bb22","Names":["/db"],"Image":"postgres","State":"running","Labels":{}},{"Id":"../evil","Names":["/x"]}]"#
+                } else if line.contains("/stats") {
+                    // "db" keeps two cores busy, "web" does nothing.
+                    let ns = line.contains("bb22") ? Int(Date().timeIntervalSince(start) * 2e9) : 5
+                    body = #"{"cpu_stats":{"cpu_usage":{"total_usage":\#(ns)}},"memory_stats":{"usage":3000,"stats":{"inactive_file":1000}}}"#
+                } else if line.contains("aa11/stop") { (status, body) = ("204 No Content", "") }
+                else if line.contains("bb22/restart") { (status, body) = ("500 Internal Server Error", #"{"message":"port is busy"}"#) }
+                let answer = Array("HTTP/1.0 \(status)\r\nContent-Type: application/json\r\n\r\n\(body)".utf8)
+                _ = send(c, answer, answer.count, 0)
+                close(c)
+            }
+        }
+    }
+
+    override func tearDown() {
+        close(fd)
+        unlink(path)
+    }
+
+    func testFindsTheHungryContainer() throws {
+        let docker = Docker(socket: path)
+        XCTAssertEqual(docker.sample()?.count, 2)
+        Thread.sleep(forTimeInterval: 0.5)
+        let list = try XCTUnwrap(docker.sample())
+        XCTAssertEqual(list.map(\.name), ["db", "web"], "an id that is not an id is dropped")
+        XCTAssertEqual(list[0].cpu, 200, accuracy: 30)
+        XCTAssertEqual(list[0].memory, 2000)
+        XCTAssertEqual(list[1].project, "shop")
+        XCTAssertEqual(list[1].cpu, 0, accuracy: 0.1)
+    }
+
+    func testStopAndErrors() throws {
+        let docker = Docker(socket: path)
+        let list = try XCTUnwrap(docker.sample())
+        let web = try XCTUnwrap(list.first { $0.name == "web" }), db = try XCTUnwrap(list.first { $0.name == "db" })
+        try docker.perform(.stop, on: web)
+        XCTAssertTrue(lock.withLock { asked }.contains("POST /containers/aa11/stop"))
+        XCTAssertThrowsError(try docker.perform(.restart, on: db)) { XCTAssertEqual($0 as? KillError, .failed("port is busy")) }
+    }
+
+    func testSilentEngine() {
+        XCTAssertNil(Docker(socket: "/tmp/no-such.sock").sample())
+        XCTAssertNil(Docker(socket: nil).sample())
+    }
+}

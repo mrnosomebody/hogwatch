@@ -161,6 +161,7 @@ struct Inspector: View {
                         Text(row.procs.count > 1 ? "процессов: \(String(row.procs.count))" : "PID \(String(p.pid))").font(.caption).dim()
                     }
                 }
+                if Docker.isEngine(p) { containers }
                 chart("Процессор", Format.percent(row.cpu), history.cpu, .cpu)
                 chart("Память", Format.bytes(Double(row.memory)), history.memory, .memory)
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
@@ -195,6 +196,45 @@ struct Inspector: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var containers: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Контейнеры").font(look.font(12, .bold))
+            if let list = store.containers {
+                if list.isEmpty { Text("Ни один контейнер не запущен").font(.caption).dim() }
+                ForEach(list) { c in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(c.name).font(look.font(12, .semibold)).lineLimit(1)
+                            Spacer()
+                            Text(Format.percent(c.cpu)).font(look.font(12, .semibold)).monospacedDigit()
+                        }
+                        HStack(spacing: 6) {
+                            Text((c.paused ? "на паузе, " : "") + Format.bytes(Double(c.memory))).font(.caption).dim().monospacedDigit()
+                            Spacer()
+                            if store.busyContainers.contains(c.id) { ProgressView().controlSize(.small) }
+                            else {
+                                ActionButton(title: "Перезапустить", small: true) { store.perform(.restart, on: c) }
+                                ActionButton(title: "Стоп", danger: true, small: true) { store.perform(.stop, on: c) }
+                            }
+                        }
+                    }
+                    .help(c.image + (c.project.isEmpty ? "" : ", проект \(c.project)"))
+                }
+                // The machine's own work: file sharing, network, Linux itself.
+                let rest = max(0, row.cpu - list.reduce(0) { $0 + $1.cpu })
+                HStack {
+                    Text("Сама виртуальная машина").dim()
+                    Spacer()
+                    Text(Format.percent(rest)).monospacedDigit()
+                }
+                .font(.caption)
+                .help("Файлы, сеть и Linux внутри. Если здесь много, а контейнеры спокойны, перезапустите \(row.name).")
+            } else {
+                Text("Смотрю, что внутри. Если список не появится, движок Docker не отвечает.").font(.caption).dim()
+            }
         }
     }
 

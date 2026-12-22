@@ -117,7 +117,7 @@ struct ProcessTable: NSViewRepresentable {
             let r = rows[row]
             if metric == .name {
                 let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? NameCell ?? NameCell(column.identifier)
-                cell.show(r, look)
+                cell.show(r, look, note: Docker.isEngine(r.main) ? store.culprit : nil)
                 return cell
             }
             let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? ValueCell ?? ValueCell(column.identifier)
@@ -246,7 +246,7 @@ final class NameCell: NSTableCellView {
         return g
     }
 
-    func show(_ r: Row, _ look: Look) {
+    func show(_ r: Row, _ look: Look, note: String?) {
         self.look = look
         label.font = look.mono ? look.tableFont(12.5) : .systemFont(ofSize: 13, weight: look.id == .orbit || look.id == .cargo ? .medium : .regular)
         icon.image = Icons.icon(r.main)
@@ -254,7 +254,7 @@ final class NameCell: NSTableCellView {
         paint()
         label.stringValue = r.name
         toolTip = r.main.path.isEmpty ? r.name : r.main.path
-        badge.stringValue = r.main.stopped ? "на паузе" : r.main.tamed && Killer.canFreeze(r.main) ? "усмирён" : (r.procs.count > 1 ? "\(r.procs.count)" : "")
+        badge.stringValue = note ?? (r.main.stopped ? "на паузе" : r.main.tamed && Killer.canFreeze(r.main) ? "усмирён" : (r.procs.count > 1 ? "\(r.procs.count)" : ""))
         badge.isHidden = badge.stringValue.isEmpty
     }
 }
