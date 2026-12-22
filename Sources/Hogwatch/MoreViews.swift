@@ -212,6 +212,17 @@ struct SettingsView: View {
                         }
                     }
                 }
+                if !store.ignored.isEmpty {
+                    Panel(title: "О чём не напоминать") {
+                        ForEach(store.ignored.sorted(), id: \.self) { key in
+                            HStack {
+                                Text(quiet(key)).font(look.font(12.5)).lineLimit(1)
+                                Spacer()
+                                ActionButton(title: "Напоминать снова", small: true) { store.ignored.remove(key) }
+                            }
+                        }
+                    }
+                }
                 Panel(title: "Работа") {
                     HStack {
                         Text("Обновлять окно каждые").font(look.font(12.5))
@@ -233,6 +244,12 @@ struct SettingsView: View {
             fnDouble = FnSwitcher.systemReacts
             store.applyFn()
         }
+    }
+
+    private func quiet(_ key: String) -> String {
+        let parts = key.split(separator: ":", maxSplits: 1).map(String.init)
+        let what = ["hog": "нагрузка", "awake": "не даёт уснуть", "left": "забыто"][parts[0]] ?? ""
+        return (parts.last ?? "").split(separator: "|").joined(separator: ", ") + " (\(what))"
     }
 
     private func toggle(_ title: String, _ value: Binding<Bool>) -> some View {

@@ -92,6 +92,12 @@ int cs_path(int32_t pid, char *buf, uint32_t size) {
     return n > 0 ? n : 0;
 }
 
+int cs_cwd(int32_t pid, char *buf, uint32_t size) {
+    struct proc_vnodepathinfo v;
+    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &v, sizeof v) != (int)sizeof v) return 0;
+    return (int)strlcpy(buf, v.pvi_cdir.vip_path, size);
+}
+
 int cs_args(int32_t pid, char *out, int size) {
     int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
     int argmax = 0;

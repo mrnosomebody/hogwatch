@@ -66,6 +66,11 @@ public enum Parsing {
         }
         return result.sorted { ($0.port, $0.pid, $0.address) < ($1.port, $1.pid, $1.address) }
     }
+
+    /// `launchctl list`: number, last status and label of everything macOS itself starts and looks after.
+    public static func launchctl(_ text: String) -> Set<Int32> {
+        Set(text.split(separator: "\n").compactMap { $0.split(separator: "\t").first.flatMap { Int32($0) } })
+    }
 }
 
 public enum Shell {

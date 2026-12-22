@@ -3,7 +3,7 @@ import HogCore
 import SwiftUI
 import UserNotifications
 
-enum Tab: String, CaseIterable { case processes, history, system, ports, free, settings }
+enum Tab: String, CaseIterable { case now, processes, history, system, ports, free, settings }
 enum Scope: String, CaseIterable { case all, mine, others }
 
 struct History {
@@ -44,10 +44,16 @@ final class Store: ObservableObject {
     @Published private(set) var busyContainers: Set<String> = []
     /// Energy by program since Hogwatch started, watt-hours.
     @Published private(set) var energy: [(name: String, wh: Double)] = []
+    /// What is wrong now, the most important first. Looked for only while the window or the panel is open.
+    @Published private(set) var findings: [Finding] = []
+    @Published private(set) var totals: BlackBox.Totals?
+    /// The first look around is done, so silence means that all is well.
+    @Published private(set) var lookedAround = false
+    @Published private(set) var cleaning = false
     @Published private(set) var sort = Metric.cpu
     @Published private(set) var descending = true
 
-    @AppStorage("tab") var tab = Tab.processes { didSet { wake() } }
+    @AppStorage("tab") var tab = Tab.now { didSet { wake() } }
     @AppStorage("grouped") var grouped = true { didSet { regroup() } }
     @AppStorage("scope") var scope = Scope.all { didSet { arrange() } }
     @AppStorage("look") var lookID = LookID.system { didSet { applyAppearance() } }
@@ -62,6 +68,7 @@ final class Store: ObservableObject {
         }
     }
     @Published var muted = Set(UserDefaults.standard.stringArray(forKey: "muted") ?? []) { didSet { UserDefaults.standard.set(Array(muted), forKey: "muted") } }
+    @Published var ignored = Set(UserDefaults.standard.stringArray(forKey: "ignored") ?? []) { didSet { UserDefaults.standard.set(Array(ignored), forKey: "ignored") } }
     @Published private(set) var freeList = Set(UserDefaults.standard.stringArray(forKey: "freeList") ?? []) { didSet { UserDefaults.standard.set(Array(freeList), forKey: "freeList") } }
 
     var openWindow: () -> Void = {}
@@ -83,6 +90,13 @@ final class Store: ObservableObject {
     private var docker: Docker?
     private var dockerBusy = false
     private var dockerAt = Date.distantPast
+    private var scan = Scan()
+    private var scanBusy = false
+    private var scanAt = Date.distantPast
+    private var streaks: [BlackBox.Streak] = []
+    private var advisedAt = Date.distantPast
+    /// For pictures of the screens: "-noAge YES" takes everything for old.
+    private let noAge = UserDefaults.standard.bool(forKey: "noAge")
     private var joules: [String: Double] = [:]
     private var lastTick: Date?
     private var recordedAt = Date.distantPast
@@ -154,6 +168,7 @@ final class Store: ObservableObject {
         if let newPorts, newPorts != ports { ports = newPorts }
         regroup(record: true)
         lookIntoContainers()
+        lookAround(groups)
         energy = joules.sorted { $0.value > $1.value }.prefix(6).map { ($0.key, $0.value / 3600) }
         ready = true
         // For pictures of the screens: "-preselect 2" selects the second row at launch.
@@ -184,6 +199,61 @@ final class Store: ObservableObject {
         for alert in watchdog.check(snap.procs, at: now) { notify(alert) }
     }
 
+    // MARK: What is wrong now
+
+    private func lookAround(_ groups: [Row]) {
+        guard tab == .now || popoverOpen else { return }
+        if advisedAt != recordedAt {
+            advisedAt = recordedAt
+            streaks = blackBox.streaks()
+            totals = blackBox.totals(5)
+        }
+        findings = Advisor.findings(groups: groups, system: snapshot.system, streaks: streaks, scan: scan, ignored: ignored,
+                                    insideEngine: culprit, awakeAge: noAge ? 0 : Advisor.awakeAge)
+        guard !scanBusy, Date().timeIntervalSince(scanAt) >= 30 else { return }
+        scanBusy = true
+        scanAt = Date()
+        let procs = snapshot.procs, ages = noAge ? Leftovers.Ages.none : .normal
+        queue.async { [weak self] in
+            let result = autoreleasepool { Scan.take(procs, ages: ages) }
+            Task { @MainActor in
+                guard let self else { return }
+                self.scanBusy = false
+                guard self.onScreen else { return }
+                self.scan = result
+                self.lookedAround = true
+                self.wake()
+            }
+        }
+    }
+
+    func ignore(_ key: String) {
+        ignored.insert(key)
+        say("Больше не напомню. Вернуть можно в настройках.")
+        wake()
+    }
+
+    func clean(_ list: [Leftover]) {
+        guard !list.isEmpty, !cleaning else { return }
+        let run = { [weak self] in
+            guard let self else { return }
+            self.cleaning = true
+            Task {
+                let left = await Task.detached { () async -> Bool in
+                    let asked = Leftovers.stop(list)
+                    for _ in 0..<20 where asked.contains(where: Killer.isAlive) { try? await Task.sleep(for: .milliseconds(250)) }
+                    return asked.contains(where: Killer.isAlive)
+                }.value
+                self.cleaning = false
+                self.say(left ? "Не всё закрылось. Остальное можно убить в разделе «Процессы»." : "Убрано, освободилось около \(Format.bytes(Double(list.reduce(0) { $0 + $1.memory })))")
+                self.scanAt = .distantPast
+                self.wake()
+            }
+        }
+        guard list.count > 1 else { return run() }
+        ask("Убрать всё из списка?", list.map(\.name).joined(separator: "\n"), button: "Убрать", run)
+    }
+
     // MARK: Containers
 
     /// Only with the table on the screen and an engine running, and at its own pace: the engine must not be kept awake for nothing.
@@ -193,7 +263,8 @@ final class Store: ObservableObject {
             if containers != nil { containers = nil }
             return
         }
-        guard tab == .processes, !dockerBusy, Date().timeIntervalSince(dockerAt) >= 3 else { return }
+        let blamed = tab == .now && streaks.contains { s in s.cpu >= 80 && rows.contains { $0.name == s.name && Docker.isEngine($0.main) } }
+        guard tab == .processes || blamed, !dockerBusy, Date().timeIntervalSince(dockerAt) >= (blamed ? 10 : 3) else { return }
         dockerBusy = true
         dockerAt = Date()
         let known = docker
@@ -248,6 +319,12 @@ final class Store: ObservableObject {
         ports = []
         containers = nil
         docker = nil
+        findings = []
+        totals = nil
+        scan = Scan()
+        scanAt = .distantPast
+        advisedAt = .distantPast
+        lookedAround = false
         snapshot = Snapshot()
         ready = false
         Icons.forget()
@@ -410,10 +487,14 @@ final class Store: ObservableObject {
         let count = targets.reduce(0) { $0 + $1.procs.count }
         var text = warnings
         if force { text.insert("Несохранённые данные пропадут." + (count > targets.count ? " Процессов: \(count)." : ""), at: 0) }
+        ask((force ? "Убить " : "Завершить ") + what + "?", text.joined(separator: "\n\n"), button: force ? "Убить" : "Завершить") { run() }
+    }
+
+    private func ask(_ title: String, _ text: String, button: String, _ run: @escaping () -> Void) {
         let alert = NSAlert()
-        alert.messageText = (force ? "Убить " : "Завершить ") + what + "?"
-        alert.informativeText = text.joined(separator: "\n\n")
-        alert.addButton(withTitle: force ? "Убить" : "Завершить").hasDestructiveAction = true
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: button).hasDestructiveAction = true
         alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
         if let w = keyWindow(), w.isVisible { alert.beginSheetModal(for: w) { if $0 == .alertFirstButtonReturn { run() } } }
         else {

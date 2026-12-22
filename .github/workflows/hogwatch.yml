@@ -29,7 +29,7 @@ jobs:
           shot() { # name, then arguments of the app
             name=$1; shift
             open -n dist/Hogwatch.app --args "$@"
-            sleep 9
+            sleep ${wait:-9}
             screencapture -x dist/shots/$name.png
             ps -axo pcpu,rss,comm | grep '[H]ogwatch.app' || echo "NOT RUNNING"
             pkill -x Hogwatch; sleep 1
@@ -42,11 +42,20 @@ jobs:
           pkill -x Hogwatch; sleep 1
           open -n dist/Hogwatch.app --args -hidden YES -noHistory YES; sleep 15; weigh "menu bar"
           screencapture -x dist/shots/menubar.png; open dist/Hogwatch.app; sleep 10; weigh "window open"
+          pkill -x Hogwatch; sleep 1; open -n dist/Hogwatch.app --args -tab processes -noHistory YES; sleep 10; weigh "window open, table"
           osascript -e 'tell application "System Events" to keystroke "w" using command down' || true; sleep 15; weigh "window closed again"
           pkill -x Hogwatch; sleep 1
           for look in system cargo orbit paper dots console; do
             shot $look -look $look -preselect 2 -tab processes
           done
+          # Something to find: a program on two cores, a server whose terminal is gone, a ban on sleep.
+          printf '#include <pthread.h>\nstatic void *f(void *a) { for (volatile long i = 0;; i++); }\nint main(void) { pthread_t t; pthread_create(&t, 0, f, 0); f(0); }\n' > /tmp/render.c
+          clang -O0 -o /tmp/render /tmp/render.c; /tmp/render &
+          mkdir -p ~/shop; (cd ~/shop && python3 -m http.server 3000 >/dev/null 2>&1 &); caffeinate -i &
+          wait=170 shot now -look system -tab now -noAge YES
+          for look in cargo orbit paper dots console; do shot now-$look -look $look -tab now -noAge YES; done
+          pkill -x render || true
+          shot calm -look system -tab now
           shot history -look orbit -tab history
           shot free -look paper -tab free
           shot ports -look console -tab ports

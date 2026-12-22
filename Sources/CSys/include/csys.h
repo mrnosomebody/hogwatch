@@ -32,6 +32,8 @@ int cs_threads(int32_t pid);
 // Put into the background class by itself or, as we do it, from outside.
 bool cs_background(int32_t pid);
 int cs_path(int32_t pid, char *buf, uint32_t size);
+// Working folder of a process. Returns its length, 0 when not allowed.
+int cs_cwd(int32_t pid, char *buf, uint32_t size);
 // Command line, arguments separated by \n. Returns its length, 0 when not allowed.
 int cs_args(int32_t pid, char *buf, int size);
 // The app on whose behalf a helper runs (Safari for its web pages); the pid itself when unknown.

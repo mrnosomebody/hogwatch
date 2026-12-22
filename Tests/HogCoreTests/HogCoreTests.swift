@@ -402,3 +402,184 @@ final class DockerTests: XCTestCase {
         XCTAssertNil(Docker(socket: nil).sample())
     }
 }
+
+final class LeftoverTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func proc(_ pid: Int32, _ ppid: Int32, _ path: String, hours: Double = 24, cpu: Double = 0) -> ProcInfo {
+        var p = ProcInfo(pid: pid, ppid: ppid, uid: 501, startUs: UInt64((now.timeIntervalSince1970 - hours * 3600) * 1e6) + UInt64(pid))
+        p.path = path
+        p.name = (path as NSString).lastPathComponent
+        p.appPath = Grouping.appPath(of: path)
+        p.memory = 100 << 20
+        p.cpu = cpu
+        return p
+    }
+
+    private func find(_ procs: [ProcInfo], ports: [Int32: Int] = [:], managed: Set<Int32> = []) -> [Leftover] {
+        let list = ports.map { PortInfo(pid: $0.key, command: "", user: "me", address: "*", port: $0.value) }
+        return Leftovers.find(procs, ports: list, managed: managed, now: now, me: 501, arguments: { _ in [] }, folder: { _ in "/Users/me/shop" })
+    }
+
+    private var terminal: [ProcInfo] {
+        [proc(100, 1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", hours: 50), proc(101, 100, "/usr/bin/login", hours: 50), proc(102, 101, "/bin/zsh", hours: 50)]
+    }
+
+    func testServerOfYesterdayWithEverythingAround() throws {
+        // npm, its shell, the server and the server's helper are one thing.
+        let procs = terminal + [proc(110, 102, "/opt/homebrew/bin/node"), proc(111, 110, "/bin/sh"), proc(112, 111, "/opt/homebrew/bin/node"), proc(113, 112, "/x/esbuild")]
+        let r = find(procs, ports: [112: 3000], managed: [100])
+        XCTAssertEqual(r.count, 1)
+        let l = try XCTUnwrap(r.first)
+        XCTAssertEqual(l.kind, .server)
+        XCTAssertEqual(l.procs.map(\.pid), [110, 111, 112, 113])
+        XCTAssertEqual(l.ports, [3000])
+        XCTAssertEqual(l.folder, "/Users/me/shop")
+        XCTAssertEqual(l.memory, 400 << 20)
+    }
+
+    func testLeavesAloneWhatIsInUse() {
+        let node = "/opt/homebrew/bin/node"
+        XCTAssertTrue(find(terminal + [proc(110, 102, node, hours: 5)], ports: [110: 3000]).isEmpty, "started today")
+        XCTAssertTrue(find(terminal + [proc(110, 102, node, cpu: 20)], ports: [110: 3000]).isEmpty, "working")
+        XCTAssertTrue(find(terminal + [proc(110, 102, node)]).isEmpty, "a tool in an open terminal without a port")
+        XCTAssertTrue(find([proc(110, 1, node)], managed: [110]).isEmpty, "a service of launchd")
+        XCTAssertTrue(find([proc(109, 1, "/bin/sh", hours: 30), proc(110, 109, node)], ports: [110: 5678], managed: [109]).isEmpty, "a service started by a script")
+        XCTAssertTrue(find([proc(50, 1, "/Applications/Code.app/Contents/MacOS/Code", hours: 30), proc(110, 50, node)], ports: [110: 9000]).isEmpty, "a part of the editor")
+        XCTAssertTrue(find([proc(110, 1, "/Applications/Figma.app/Contents/node")]).isEmpty, "a tool inside a program")
+        XCTAssertTrue(find(terminal + [proc(110, 102, node), proc(111, 110, "/x/Electron.app/Contents/MacOS/Electron")], ports: [110: 3000]).isEmpty, "a program under development")
+        var agent = proc(110, 1, node)
+        agent.name = "node: claude"
+        XCTAssertTrue(find([agent]).isEmpty, "an assistant")
+        var other = proc(110, 1, node)
+        other.uid = 0
+        XCTAssertTrue(find([other]).isEmpty, "not ours")
+    }
+
+    func testOrphan() {
+        XCTAssertEqual(find([proc(110, 1, "/usr/bin/java", hours: 3)]).first?.kind, .orphan)
+        XCTAssertTrue(find([proc(110, 1, "/usr/bin/java", hours: 1)]).isEmpty)
+        XCTAssertNil(Leftovers.deviceID("/x/CoreSimulator/Devices/not-a-device; rm -rf"))
+        XCTAssertEqual(Leftovers.deviceID("/Users/me/Library/Developer/CoreSimulator/Devices/0F1E2D3C-0000-4000-8000-0123456789AB/data/x.plist"), "0F1E2D3C-0000-4000-8000-0123456789AB")
+        XCTAssertEqual(Parsing.launchctl("PID\tStatus\tLabel\n-\t0\tcom.a\n512\t0\tcom.b\n"), [512])
+    }
+
+    /// The real thing: an orphan with a port is found, and closed together with its child.
+    func testFindsAndStopsRealOrphan() throws {
+        let port = 38211
+        _ = Shell.run("/bin/sh", ["-c", "(cd /private/tmp && /usr/bin/python3 -m http.server \(port) --bind 127.0.0.1 >/dev/null 2>&1 &)"])
+        let sampler = Sampler()
+        var mine: Leftover?
+        for _ in 0..<40 where mine == nil {
+            Thread.sleep(forTimeInterval: 0.25)
+            mine = Scan.take(sampler.sample(full: false).procs, ages: .none).leftovers.first { $0.ports.contains(port) }
+        }
+        let l = try XCTUnwrap(mine)
+        XCTAssertEqual(l.kind, .orphan)
+        XCTAssertEqual(l.folder, "/private/tmp")
+        let asked = Leftovers.stop([l])
+        for _ in 0..<40 where asked.contains(where: Killer.isAlive) { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertFalse(Killer.isAlive(l.procs[0]))
+    }
+
+    func testSeesWhoForbidsSleep() throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+        p.arguments = ["-i"]
+        try p.run()
+        defer { p.terminate() }
+        Thread.sleep(forTimeInterval: 1)
+        let a = try XCTUnwrap(Awake.list().first { $0.pid == p.processIdentifier })
+        XCTAssertLessThan(abs(a.since.timeIntervalSinceNow), 30)
+    }
+
+    func testScanIsCheap() {
+        let procs = Sampler().sample(full: false).procs
+        func spent() -> Double {
+            [RUSAGE_SELF, RUSAGE_CHILDREN].reduce(0) { sum, who in
+                var r = rusage()
+                getrusage(who, &r)
+                return sum + Double(r.ru_utime.tv_sec + r.ru_stime.tv_sec) + Double(r.ru_utime.tv_usec + r.ru_stime.tv_usec) / 1e6
+            }
+        }
+        let t = spent()
+        for _ in 0..<5 { _ = Scan.take(procs) }
+        let each = (spent() - t) / 5
+        print("LIVE cost scan ms=\(String(format: "%.1f", each * 1000))")
+        // Every thirty seconds and only on the screen.
+        XCTAssertLessThan(each, 0.3)
+    }
+}
+
+final class AdvisorTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func app(_ name: String, path: String? = nil, memory: UInt64 = 0) -> Row {
+        var p = ProcInfo(pid: 4242, uid: getuid(), startUs: 1)
+        p.path = path ?? "/Applications/\(name).app/Contents/MacOS/\(name)"
+        p.appPath = Grouping.appPath(of: p.path)
+        p.name = name
+        p.memory = memory
+        return Row(id: name, name: name, main: p, procs: [p], isGroup: p.appPath != nil)
+    }
+
+    private func streaks(_ load: (Int) -> Double, _ count: Int = 120) -> [BlackBox.Streak] {
+        let box = BlackBox(folder: nil)
+        for i in 0..<count {
+            var p = ProcInfo(pid: 9)
+            p.cpu = load(i)
+            box.add([Row(id: "hog", name: "hog", main: p, procs: [p], isGroup: false)], system: SystemInfo(), at: now.addingTimeInterval(Double(i - count + 1) * 10))
+        }
+        return box.streaks(now: now)
+    }
+
+    func testStreak() throws {
+        let long = try XCTUnwrap(streaks { $0 >= 59 ? 200 : 5 }.first)
+        XCTAssertEqual(long.minutes, 10, accuracy: 0.01)
+        XCTAssertEqual(long.cpu, 200, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(streaks { $0 == 100 ? 0 : 200 }.first).minutes, 119.0 / 6, accuracy: 0.01, "one quiet moment is not a break")
+        XCTAssertEqual(try XCTUnwrap(streaks { (90..<100).contains($0) ? 0 : 200 }.first).minutes, 19.0 / 6, accuracy: 0.01)
+        XCTAssertTrue(streaks { _ in 10 }.isEmpty)
+    }
+
+    func testTotals() throws {
+        let box = BlackBox(folder: nil)
+        for i in 0..<360 {
+            var a = ProcInfo(pid: 8), b = ProcInfo(pid: 9)
+            a.cpu = 50
+            b.cpu = 200
+            box.add([Row(id: "a", name: "a", main: a, procs: [a], isGroup: false), Row(id: "b", name: "b", main: b, procs: [b], isGroup: false)],
+                    system: SystemInfo(), at: now.addingTimeInterval(Double(i) * 10))
+        }
+        let t = try XCTUnwrap(box.totals(5))
+        XCTAssertEqual(t.since, now)
+        XCTAssertEqual(t.programs.map(\.name), ["b", "a"])
+        XCTAssertEqual(t.programs[0].seconds, 7200, accuracy: 1)
+    }
+
+    func testQuietMacGetsNoAdvice() {
+        XCTAssertTrue(Advisor.findings(groups: [app("Chrome", memory: 8 << 30)], system: SystemInfo(), streaks: [.init(name: "Chrome", minutes: 1, cpu: 300), .init(name: "Chrome", minutes: 5, cpu: 90)], scan: Scan(), now: now).isEmpty)
+    }
+
+    func testNamesTheCulprits() throws {
+        var s = SystemInfo()
+        s.cores = [Double](repeating: 0, count: 10)
+        s.memory.pressure = 2
+        s.volumes = [VolumeInfo(name: "Mac", path: "/", total: 500_000_000_000, available: 9_000_000_000)]
+        var scan = Scan()
+        scan.awake = [Awake(pid: 4242, since: now.addingTimeInterval(-5 * 3600))]
+        let groups = [app("Chrome", memory: 8 << 30), app("Small", memory: 1 << 20), app("mds_stores", path: "/System/Library/x/mds_stores", memory: 9 << 30)]
+        let busy: [BlackBox.Streak] = [.init(name: "Chrome", minutes: 12, cpu: 210), .init(name: "mds_stores", minutes: 12, cpu: 160)]
+        let r = Advisor.findings(groups: groups, system: s, streaks: busy, scan: scan, now: now)
+        XCTAssertEqual(r.map(\.kind), [.memory, .hog, .hog, .disk, .awake])
+        XCTAssertEqual(r[0].rows.map(\.name), ["Chrome"])
+        XCTAssertEqual(r[1].title, "Chrome грузит процессор уже 12 мин")
+        XCTAssertTrue(r[1].detail.contains("2,1 ядра из 10"), r[1].detail)
+        XCTAssertEqual(r[1].rows.count, 1)
+        // A part of macOS is explained, not offered for closing.
+        XCTAssertTrue(r[2].detail.contains("Spotlight"))
+        XCTAssertTrue(r[2].rows.isEmpty)
+        XCTAssertEqual(r[4].title, "Chrome не даёт Mac уснуть уже 5 ч 0 мин")
+        XCTAssertEqual(Advisor.findings(groups: groups, system: s, streaks: busy, scan: scan, ignored: ["hog:Chrome", "awake:Chrome"], now: now).count, 3)
+    }
+}

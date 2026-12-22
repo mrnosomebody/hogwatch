@@ -130,6 +130,77 @@ public final class BlackBox: @unchecked Sendable {
         }
     }
 
+    /// A program that has been busy without a break until now.
+    public struct Streak: Sendable, Equatable {
+        public let name: String
+        public let minutes: Double
+        /// Average, percent of one core.
+        public let cpu: Double
+    }
+
+    static let streakCpu = 60.0
+
+    /// Who is busy now and for how long. A pause of twenty seconds doesn't count as a break.
+    public func streaks(now: Date = Date()) -> [Streak] {
+        lock.withLock {
+            let count = data.count / Self.width
+            guard count > 0, now.timeIntervalSince1970 - Double(time(count - 1)) < 60 else { return [] }
+            func load(_ i: Int, _ id: UInt16) -> Double {
+                for k in 0..<Self.cpuSlots where data[i * Self.width + 6 + k * 2] == id { return Double(data[i * Self.width + 7 + k * 2]) / 10 }
+                return 0
+            }
+            var ids = Set<UInt16>()
+            for i in max(0, count - 3)..<count {
+                for k in 0..<Self.cpuSlots { ids.insert(data[i * Self.width + 6 + k * 2]) }
+            }
+            return ids.compactMap { id -> Streak? in
+                guard Int(id) < names.count else { return nil }
+                var sum = 0.0, busy = 0, quiet = 0, first = count - 1, i = count - 1
+                while i >= 0 {
+                    // A hole in the records: the Mac slept.
+                    if i < count - 1, time(i + 1) > time(i) + 30 { break }
+                    let v = load(i, id)
+                    if v >= Self.streakCpu {
+                        sum += v
+                        busy += 1
+                        quiet = 0
+                        first = i
+                    } else {
+                        quiet += 1
+                        if quiet > 2 { break }
+                    }
+                    i -= 1
+                }
+                guard busy > 0 else { return nil }
+                return Streak(name: names[Int(id)], minutes: Double(time(count - 1) - time(first)) / 60, cpu: sum / Double(busy))
+            }.sorted { ($0.cpu, $0.name) > ($1.cpu, $1.name) }
+        }
+    }
+
+    public struct Totals: Sendable {
+        public let since: Date
+        /// Seconds of one fully busy core, the greediest first.
+        public let programs: [(name: String, seconds: Double)]
+    }
+
+    /// Who used the processor most over the whole record. Small shares outside the first five of a moment are not in it.
+    public func totals(_ limit: Int) -> Totals? {
+        lock.withLock {
+            let count = data.count / Self.width
+            guard count > 0 else { return nil }
+            var sums: [UInt16: Double] = [:]
+            for i in 0..<count {
+                for k in 0..<Self.cpuSlots {
+                    let id = data[i * Self.width + 6 + k * 2]
+                    if id != Self.none { sums[id, default: 0] += Double(data[i * Self.width + 7 + k * 2]) / 1000 * Self.step }
+                }
+            }
+            let top = sums.filter { Int($0.key) < names.count }.map { (name: names[Int($0.key)], seconds: $0.value) }
+                .sorted { ($0.seconds, $0.name) > ($1.seconds, $1.name) }.prefix(limit)
+            return Totals(since: Date(timeIntervalSince1970: Double(time(0))), programs: Array(top))
+        }
+    }
+
     // MARK: Disk
 
     private var recordFile: URL? { folder?.appendingPathComponent("history.bin") }

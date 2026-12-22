@@ -184,6 +184,22 @@ struct MenuPanel: View {
                 stat("GPU", s.gpu.map { Format.percent($0, digits: 0) } ?? "–")
                 if let t = s.cpuTemp { stat("Нагрев", Format.celsius(t)) }
             }
+            if let first = store.findings.first {
+                Button { store.openWindow() } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: first.kind.symbol).foregroundStyle(.orange)
+                        Text(first.title).fontWeight(.medium).multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        Text(store.findings.count > 1 ? "ещё \(store.findings.count - 1)" : "Подробнее").font(.caption).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(8).contentShape(.rect)
+                    .background(.orange.opacity(0.12), in: .rect(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            } else if store.lookedAround {
+                Label("Всё спокойно", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+            }
             Picker("Показать", selection: $metric) {
                 Text("Процессор").tag(Metric.cpu)
                 Text("Память").tag(Metric.memory)
