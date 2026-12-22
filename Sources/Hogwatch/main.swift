@@ -45,7 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
             w.isReleasedWhenClosed = false
             w.contentMinSize = NSSize(width: 940, height: 580)
             w.delegate = self
-            w.contentView = NSHostingView(rootView: RootView(store: store))
+            let host = NSHostingView(rootView: RootView(store: store))
+            // The window has its own size: by default the contents of a section would stretch and shrink it.
+            host.sizingOptions = []
+            w.contentView = host
             w.center()
             w.setFrameAutosaveName("main")
             window = w

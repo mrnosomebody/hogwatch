@@ -19,6 +19,7 @@ struct RootView: View {
             case .settings: SettingsView(store: store)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ink(look.onWindow)
         .tint(look.custom ? look.accent.ui : nil)
         .environment(\.look, look)

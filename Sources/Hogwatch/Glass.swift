@@ -86,6 +86,14 @@ private struct Bend: ViewModifier {
     }
 }
 
+private extension View {
+    func onSize(_ action: @escaping (CGSize) -> Void) -> some View {
+        background(GeometryReader { g in
+            Color.clear.onAppear { action(g.size) }.onChange(of: g.size) { _, new in action(new) }
+        })
+    }
+}
+
 /// The panel of the menu bar in the look "Стекло". A popover of the system has a matte back that can't be taken off,
 /// so this is a window of its own, all of clear glass.
 @MainActor
@@ -105,10 +113,13 @@ final class GlassPanel: NSPanel, NSWindowDelegate {
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         collectionBehavior = [.transient, .fullScreenAuxiliary, .moveToActiveSpace]
-        let host = NSHostingView(rootView: view)
+        let size = NSHostingView(rootView: view.fixedSize()).fittingSize
+        // The size goes one way, from the contents to the window, and after the layout: both ways at once could loop.
+        let host = NSHostingView(rootView: view.fixedSize().onSize { [weak self] in self?.fit($0) }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
+        host.sizingOptions = []
         contentView = Self.glass(host)
         delegate = self
-        let size = host.fittingSize, area = (screen ?? .main)?.visibleFrame ?? .zero
+        let area = (screen ?? .main)?.visibleFrame ?? .zero
         top = NSPoint(x: min(max(anchor.midX - size.width / 2, area.minX + 8), area.maxX - size.width - 8), y: anchor.minY - 6)
         setContentSize(size)
         setFrameTopLeftPoint(top)
@@ -140,9 +151,12 @@ final class GlassPanel: NSPanel, NSWindowDelegate {
     }
 
     /// Grows downwards when the contents change.
-    func windowDidResize(_ note: Notification) {
-        setFrameTopLeftPoint(top)
-        invalidateShadow()
+    private func fit(_ size: CGSize) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.onClose != nil, size.height > 1, abs(self.frame.height - size.height) > 0.5 || abs(self.frame.width - size.width) > 0.5 else { return }
+            self.setFrame(NSRect(x: self.top.x, y: self.top.y - size.height, width: size.width, height: size.height), display: true)
+            self.invalidateShadow()
+        }
     }
 
     func windowDidResignKey(_ note: Notification) { close() }
