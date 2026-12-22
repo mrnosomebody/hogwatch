@@ -117,7 +117,7 @@ struct ProcessTable: NSViewRepresentable {
             let r = rows[row]
             if metric == .name {
                 let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? NameCell ?? NameCell(column.identifier)
-                cell.show(r, look)
+                cell.show(r, look, note: Docker.isEngine(r.main) ? store.culprit : nil)
                 return cell
             }
             let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? ValueCell ?? ValueCell(column.identifier)
@@ -246,7 +246,7 @@ final class NameCell: NSTableCellView {
         return g
     }
 
-    func show(_ r: Row, _ look: Look) {
+    func show(_ r: Row, _ look: Look, note: String?) {
         self.look = look
         label.font = look.mono ? look.tableFont(12.5) : .systemFont(ofSize: 13, weight: look.id == .orbit || look.id == .cargo ? .medium : .regular)
         icon.image = Icons.icon(r.main)
@@ -254,7 +254,7 @@ final class NameCell: NSTableCellView {
         paint()
         label.stringValue = r.name
         toolTip = r.main.path.isEmpty ? r.name : r.main.path
-        badge.stringValue = r.main.stopped ? "на паузе" : r.main.tamed && Killer.canFreeze(r.main) ? "усмирён" : (r.procs.count > 1 ? "\(r.procs.count)" : "")
+        badge.stringValue = note ?? (r.main.stopped ? "на паузе" : r.main.tamed && Killer.canFreeze(r.main) ? "усмирён" : (r.procs.count > 1 ? "\(r.procs.count)" : ""))
         badge.isHidden = badge.stringValue.isEmpty
     }
 }
@@ -356,17 +356,18 @@ final class HeaderView: NSTableHeaderView {
     init(_ look: Look) {
         self.look = look
         super.init(frame: NSRect(x: 0, y: 0, width: 100, height: 28))
+        clipsToBounds = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
         look.header.setFill()
-        dirtyRect.fill()
+        bounds.fill()
         guard let table = tableView else { return }
         for (i, column) in table.tableColumns.enumerated() { column.headerCell.draw(withFrame: headerRect(ofColumn: i), in: self) }
         look.line.withAlphaComponent(min(0.5, look.line.alphaComponent)).setFill()
-        NSRect(x: dirtyRect.minX, y: bounds.maxY - 1, width: dirtyRect.width, height: 1).fill()
+        NSRect(x: bounds.minX, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
     }
 }
 
@@ -375,10 +376,12 @@ final class Corner: NSView {
     init(_ color: NSColor) {
         self.color = color
         super.init(frame: NSRect(x: 0, y: 0, width: 16, height: 28))
+        // Views no longer clip by themselves, and the dirty area may be the whole window.
+        clipsToBounds = true
     }
     required init?(coder: NSCoder) { fatalError() }
     override func draw(_ dirtyRect: NSRect) {
         color.setFill()
-        dirtyRect.fill()
+        bounds.fill()
     }
 }
